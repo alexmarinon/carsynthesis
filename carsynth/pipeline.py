@@ -54,6 +54,7 @@ class Loop:
     reasons: list = field(default_factory=list)
     gain_db: float = 0.0
     file: str = ""
+    used_seconds: float | None = None
 
 
 @dataclass
@@ -120,17 +121,18 @@ def track_clip(man: Manifest, clip: Clip, use_cache: bool = True) -> Tracked:
     cache = work / f"{clip.id}.{_cache_key(man, clip, hints)}.npz"
     if use_cache and cache.exists():
         z = np.load(cache)
-        times, rpm, conf = z["times"], z["rpm"], z["conf"]
+        times, rpm, conf, notes = z["times"], z["rpm"], z["conf"], json.loads(str(z["notes"]))
     else:
         res = rpm_tracker.track(y, SR, hints)
         times, rpm, conf = (np.asarray(res[k], float) for k in ("times", "rpm", "confidence"))
+        notes = list(res.get("info", {}).get("warnings", []))
         work.mkdir(exist_ok=True)
         for old in work.glob(f"{clip.id}.*.npz"):
             old.unlink()
-        np.savez(cache, times=times, rpm=rpm, conf=conf)
+        np.savez(cache, times=times, rpm=rpm, conf=conf, notes=json.dumps(notes))
     info = audio_io.probe(man.clip_path(clip))
     tr = Tracked(clip, y, times, rpm, conf, direction_of(times, rpm, clip.kind), info)
-    tr.warnings = clip_warnings(man, tr)
+    tr.warnings = clip_warnings(man, tr) + notes
     return tr
 
 
@@ -220,20 +222,22 @@ def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets:
     jobs = [(idle, "any")] + [(r, ld) for r in targets for ld in man.output.loads]
     out = []
     for target, load in jobs:
-        if coverage_seconds(mine, target, load) < MIN_COVERAGE_S:
+        cover = coverage_seconds(mine, target, load)
+        if cover < MIN_COVERAGE_S:
             continue
-        clips = [{"y": t.y, "sr": SR, "times": t.times, "rpm": t.rpm, "mask": load_mask(t, load),
+        clips = [{"y": t.y, "sr": SR, "times": t.times, "rpm": np.where(t.conf >= MIN_CONF, t.rpm, np.nan),
                   "kind": t.clip.kind, "id": t.clip.id} for t in mine]
         res = loop_builder.build_loop(clips, target, load, hints, cfg)
         if res is None:
             continue
         meta = res.get("meta", {})
-        confs = [float(np.mean(t.conf[load_mask(t, load) & (np.abs(np.nan_to_num(t.rpm) / target - 1) < REACH)]))
-                 for t in mine if (load_mask(t, load) & (np.abs(np.nan_to_num(t.rpm) / target - 1) < REACH)).any()]
+        near = [load_mask(t, load) & (np.abs(np.nan_to_num(t.rpm) / target - 1) < REACH) for t in mine]
+        confs = [float(np.mean(t.conf[m])) for t, m in zip(mine, near) if m.any()]
         out.append(Loop(pos, load, float(target), np.asarray(res["audio"], np.float64), int(res["n_cycles"]),
-                        meta.get("source_seconds"), meta.get("max_shift"), meta.get("sources", []),
-                        float(np.mean(confs)) if confs else None))
-        log(f"  {pos:11s} {load:3s} {target:6.0f} rpm  {len(res['audio']) / SR:.2f} s  from {meta.get('source_seconds', float('nan')):.2f} s")
+                        cover, meta.get("max_shift"), meta.get("sources", []),
+                        float(np.mean(confs)) if confs else None, used_seconds=meta.get("source_seconds")))
+        log(f"  {pos:11s} {load:3s} {target:6.0f} rpm  {len(res['audio']) / SR:.2f} s  from {cover:.2f} s within "
+            f"{100 * REACH:.0f} %, {meta.get('planner', '?')}")
     return out
 
 
@@ -259,7 +263,7 @@ def derive_positions(man: Manifest, loops: list) -> list:
                 continue
             audio = position_eq.apply_curve(lp.audio, SR, freqs, gain)
             made.append(Loop(d.position, lp.load, lp.rpm, audio, lp.n_cycles, lp.source_seconds, lp.max_shift,
-                             lp.sources, lp.mean_conf, derived=True))
+                             lp.sources, lp.mean_conf, derived=True, used_seconds=lp.used_seconds))
             log(f"  {d.position:11s} {lp.load:3s} {lp.rpm:6.0f} rpm  derived from {d.source}")
     return made
 
@@ -411,7 +415,7 @@ def write_loops(man: Manifest, loops: list, out_dir: Path) -> dict:
         "loops": [{"file": "loops/" + lp.file, "position": lp.position, "load": lp.load, "rpm": lp.rpm,
                    "n_cycles": lp.n_cycles, "seconds": len(lp.audio) / SR, "grade": lp.grade, "reasons": lp.reasons,
                    "gain_db": round(lp.gain_db, 2), "derived": lp.derived, "sources": lp.sources,
-                   "source_seconds": lp.source_seconds,
+                   "source_seconds": lp.source_seconds, "used_seconds": lp.used_seconds, "max_shift": lp.max_shift,
                    "metrics": {k: round(float(v), 4) for k, v in lp.metrics.items()}} for lp in loops],
     }
     return index

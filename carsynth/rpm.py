@@ -1,0 +1,553 @@
+"""RPM tracker.
+
+Pass 1 follows the strongest repeat period of the sound with no interpretation, recording every jump.
+Pass 2 decides once per clip how many times each followed stretch repeats per engine cycle (its label), so that
+engine speed is continuous across jumps and fits what car.yaml says about the engine and the clip.
+"""
+from __future__ import annotations
+
+import numpy as np
+from scipy import fft as sfft
+from scipy import ndimage, signal
+
+VERSION = "6"
+
+SR_A = 12000
+HOP_S = 0.01
+HOP = int(round(HOP_S * SR_A))
+BINS_PER_OCT = 72
+STEP = np.log(2.0) / BINS_PER_OCT
+PERIODS_PER_WINDOW = 8
+MIN_WIN, MAX_WIN = 256, 4096
+P_MIN, P_MAX = 8.0, 1020.0
+PERIODS = P_MIN * np.exp(STEP * np.arange(int(np.log(P_MAX / P_MIN) / STEP) + 1))
+FRAMES_PER_WINDOW = 16
+CHIRP_RATES = (0.0, 4.0, -4.0, 9.0, 15.0)      # d ln(rpm) / dt tried per window, 1/s
+MAX_WARP = 0.8
+SUB_DIVISORS = (2, 3, 5, 7)
+BLOCK = 1024
+
+CONF_FLOOR = 0.3              # a frame is reported only where the median confidence over CONF_SPAN frames
+CONF_SPAN = 25                # reaches this; noise passes the voicing test in short bursts, an engine in long runs
+SILENCE_DB = -35.0
+VOICE_Z = 2.0
+VOICE_SWITCH = 5.0
+
+RISE_PER_S = 3.0             # as a fraction of redline per second
+FALL_PER_S = 3.0             # d ln(period) / dt
+MAX_RISE_LOG_PER_S = 15.0
+JUMP_COST = 0.3
+STEP_COST = 0.02
+
+MIN_SEG = 5
+FIT_FRAMES = 8
+EXTRAP_FRAMES = 3
+MAX_SLOPE = 12.0
+LINK_SIGMA = 0.05
+LINK_CAP = 2.0
+LINK_Z_WEIGHT = 1            # 1: a link counts for less when either segment is barely more periodic than noise
+ANCHOR_SIGMA = 0.08
+LINK_RISE = 8.0
+LINK_FALL = 4.0
+TIGHT_GAP_S = 0.12
+RANGE_SIGMA = 0.10
+RATIO_LOOK = 5
+RATIO_REACH = 6
+RATIO_MIN_SAL = 0.03
+RATIO_REL = 0.4
+RATIO_MIN_LOG = 0.2
+RATIO_SIGMA = 0.03
+
+LABELS_PER_CYL = 4            # labels run from 1 (once per cycle) to this many times the cylinder count
+AMBIGUOUS_COST = 1.0
+MANY_SWITCHES = 4
+
+
+# ---------------------------------------------------------------------------------------------- period salience
+
+def front_end(y: np.ndarray, sr: int) -> list:
+    """Two views of the recording at SR_A: the low band itself, and the loudness envelope of the high band."""
+    y = np.asarray(y, np.float64)
+    nyq = sr / 2
+    low = signal.sosfiltfilt(signal.butter(4, [20.0 / nyq, 1000.0 / nyq], "band", output="sos"), y)
+    high = signal.sosfiltfilt(signal.butter(4, [1000.0 / nyq, min(8000.0, 0.9 * nyq) / nyq], "band", output="sos"), y)
+    env = np.abs(signal.hilbert(high))
+    g = np.gcd(sr, SR_A)
+    chans = [signal.resample_poly(c, SR_A // g, sr // g) for c in (low, env)]
+    hp = signal.butter(2, 20.0 / (SR_A / 2), "high", output="sos")
+    return [signal.sosfiltfilt(hp, c).astype(np.float32) for c in chans]
+
+
+def _frames(x: np.ndarray, win: int, centres: np.ndarray, rate) -> np.ndarray:
+    """Windows of `win` samples around `centres`. With a chirp rate each window is read on a warped clock on which
+    an engine speeding up at that rate keeps a constant period."""
+    tau = (np.arange(win) - win / 2) / SR_A
+    rate = np.broadcast_to(np.asarray(rate, np.float64), centres.shape)
+    if not np.any(rate):
+        idx = centres[:, None] + np.arange(win)[None, :] - win // 2
+        return x[np.clip(idx, 0, len(x) - 1)] * ((idx >= 0) & (idx < len(x)))
+    a = rate[:, None]
+    safe = np.where(a == 0, 1.0, a)
+    t = np.where(a == 0, tau[None, :], np.log1p(np.clip(safe * tau[None, :], -0.95, None)) / safe)
+    pos = centres[:, None] + t * SR_A
+    i = np.floor(pos).astype(np.int64)
+    f = (pos - i).astype(np.float32)
+    ok = (i >= 0) & (i < len(x) - 1)
+    i = np.clip(i, 0, len(x) - 2)
+    return (x[i] * (1 - f) + x[i + 1] * f) * ok
+
+
+def acf(x: np.ndarray, win: int, centres: np.ndarray, rate=0.0, whiten_bins: int = 0) -> np.ndarray:
+    """Normalised autocorrelation of each window, from the magnitude (not power) spectrum so that one loud
+    resonance does not decide the result; corrected for the taper."""
+    w = np.hanning(win).astype(np.float32)
+    nfft = sfft.next_fast_len(win + win // 2 + 2, real=True)
+    lags = win // 2 + 2
+    mag = np.abs(sfft.rfft(_frames(x, win, centres, rate) * w, nfft))
+    if whiten_bins:
+        env = ndimage.uniform_filter1d(mag, max(3, int(whiten_bins * nfft / (2 * win))), axis=1)
+        mag = mag / (env + 1e-3 * env.mean(1, keepdims=True) + 1e-12)
+    r = sfft.irfft(mag, nfft)[:, :lags]
+    bias = sfft.irfft(np.abs(sfft.rfft(w, nfft)) ** 2, nfft)[:lags]
+    r = r / np.maximum(bias / bias[0], 0.1)
+    return r / np.maximum(r[:, :1], 1e-12)
+
+
+def _comb(r: np.ndarray, period: np.ndarray, max_lag: float, per_row: bool = False) -> np.ndarray:
+    """Mean autocorrelation at the multiples of each period that fit below max_lag. r: [frames, lags].
+    per_row: period[i] belongs to r[i]; otherwise every period is scored on every row."""
+    k_max = np.maximum(1, np.floor(max_lag / period)).astype(int)
+    kk = np.arange(1, k_max.max() + 1)
+    lags = period[:, None] * kk[None, :]
+    weight = (kk[None, :] <= k_max[:, None]) / k_max[:, None]
+    i = np.clip(np.floor(lags).astype(int), 0, r.shape[-1] - 2)
+    f = lags - i
+    if per_row:
+        rows = np.arange(len(period))[:, None]
+        return ((r[rows, i] * (1 - f) + r[rows, i + 1] * f) * weight).sum(-1)
+    return ((r[:, i] * (1 - f) + r[:, i + 1] * f) * weight).sum(-1)
+
+
+def _window_for(periods: np.ndarray) -> np.ndarray:
+    return np.clip(2 ** np.ceil(np.log2(PERIODS_PER_WINDOW * periods)).astype(int), MIN_WIN, MAX_WIN)
+
+
+def _widen(r: np.ndarray) -> np.ndarray:
+    """Max-filter over a lag span proportional to the lag, so the period grid cannot step over a narrow peak."""
+    out = r.copy()
+    lo = 4
+    while lo < r.shape[1]:
+        hi = min(2 * lo, r.shape[1])
+        width = 2 * int(STEP * hi / 2) + 1
+        if width > 1:
+            a = max(0, lo - width)
+            out[:, lo:hi] = ndimage.maximum_filter1d(r[:, a:hi + width], width, axis=1)[:, lo - a:lo - a + hi - lo]
+        lo = hi
+    return out
+
+
+def period_salience(chans: list, n: int) -> np.ndarray:
+    """How strongly the sound repeats with each period of PERIODS, per frame.
+
+    A period scores the mean autocorrelation at its multiples, less the best score of a whole fraction of it: the
+    shortest period that fits wins, not its multiples. Each window is tried on several warped clocks and the best
+    kept, so the repeat is still seen while the engine speed is changing quickly."""
+    win_for = _window_for(PERIODS)
+    out = np.zeros((n, len(PERIODS)), np.float32)
+    for win in np.unique(win_for):
+        sel = win_for == win
+        p = PERIODS[sel]
+        step = max(1, win // (FRAMES_PER_WINDOW * HOP))
+        frames = np.arange(0, n + step - 1, step)
+        best = np.full((len(frames), len(p)), -np.inf, np.float32)
+        for a in range(0, len(frames), BLOCK):
+            blk = frames[a:a + BLOCK]
+            for rate in CHIRP_RATES:
+                if abs(rate) * win / SR_A / 2 > MAX_WARP:
+                    continue
+                r = _widen(sum(acf(x, win, blk * HOP, rate) for x in chans) / len(chans))
+                sub = np.max([_comb(r, p / d, win // 2) for d in SUB_DIVISORS], axis=0)
+                best[a:a + BLOCK] = np.maximum(best[a:a + BLOCK], _comb(r, p, win // 2) - np.maximum(sub, 0))
+        pos = np.arange(n) / step
+        i = np.minimum(pos.astype(int), max(len(frames) - 2, 0))
+        f = (pos - i)[:, None] if len(frames) > 1 else 0.0
+        out[:, sel] = best[i] * (1 - f) + best[np.minimum(i + 1, len(frames) - 1)] * f
+    return out
+
+
+def quiet_frames(x: np.ndarray, n: int) -> np.ndarray:
+    rms = np.sqrt(np.convolve(x.astype(np.float64) ** 2, np.ones(2 * HOP) / (2 * HOP), "same")[::HOP][:n] + 1e-20)
+    return rms < 10 ** (SILENCE_DB / 20) * np.percentile(rms, 95)
+
+
+def refine(chans: list, period: np.ndarray, rate: np.ndarray):
+    """Sharpen each tracked period on the whitened autocorrelation, and score how much better the sound repeats
+    at it than at unrelated nearby periods (z-score)."""
+    n = len(period)
+    fine = np.linspace(-1.2, 1.2, 25) * STEP
+    probe = np.array([0.87, 0.91, 0.94, 1.06, 1.09, 1.13])
+    out, z = period.copy(), np.zeros(n)
+    win_for = _window_for(period)
+    for win in np.unique(win_for):
+        every = np.flatnonzero(win_for == win)
+        for b in range(0, len(every), BLOCK):
+            sel = every[b:b + BLOCK]
+            a = np.clip(rate[sel], -MAX_WARP * 2 * SR_A / win, MAX_WARP * 2 * SR_A / win)
+            r = sum(acf(x, win, sel * HOP, a, 8 * PERIODS_PER_WINDOW) for x in chans) / len(chans)
+            c = np.stack([_comb(r, period[sel] * np.exp(d), win // 2, True) for d in fine], 1)
+            k = np.clip(np.argmax(c, 1), 1, len(fine) - 2)
+            rows = np.arange(len(sel))
+            lo, mid, hi = c[rows, k - 1], c[rows, k], c[rows, k + 1]
+            shift = np.clip(0.5 * (lo - hi) / np.minimum(lo - 2 * mid + hi, -1e-9), -0.5, 0.5)
+            out[sel] = period[sel] * np.exp(fine[k] + shift * (fine[1] - fine[0]))
+            ref = np.stack([_comb(r, out[sel] * q, win // 2, True) for q in probe], 1)
+            z[sel] = (mid - ref.mean(1)) / (ref.std(1) + 1e-3)
+    return out, z
+
+
+def two_state(evidence: np.ndarray, switch_cost: float) -> np.ndarray:
+    """On/off decision with hysteresis: the cheapest two-state path through per-frame log-odds."""
+    n = len(evidence)
+    acc = np.array([0.0, evidence[0]])
+    back = np.zeros((n, 2), int)
+    for t in range(1, n):
+        stay, swap = acc, acc[::-1] - switch_cost
+        back[t] = np.where(stay >= swap, [0, 1], [1, 0])
+        acc = np.maximum(stay, swap) + np.array([0.0, evidence[t]])
+    state = np.empty(n, int)
+    state[-1] = int(np.argmax(acc))
+    for t in range(n - 1, 0, -1):
+        state[t - 1] = back[t, state[t]]
+    return state.astype(bool)
+
+
+# ------------------------------------------------------------------------------------------- pass 1: the period
+
+def follow(sal: np.ndarray, shrink: np.ndarray, grow: float):
+    """Best path through sal[frame, period]. The period may shrink by up to shrink[bin] bins and grow by up to
+    `grow` bins per frame; any other move is a jump, costs JUMP_COST and is flagged.
+    Returns (bin per frame, jumped[frame] = arrived by a jump)."""
+    n, s = sal.shape
+    m_dn, m_up = int(np.ceil(shrink.max())), int(np.ceil(grow))
+    shifts = np.arange(-m_up, m_dn + 1)
+    src = np.arange(s)[None, :] + shifts[:, None]
+    allowed = (shifts[:, None] <= shrink[np.clip(src, 0, s - 1)]) & (shifts[:, None] >= -grow) & (src >= 0) & (src < s)
+    trans = np.where(allowed, -STEP_COST * STEP * np.abs(shifts)[:, None], -np.inf).astype(np.float32)
+    src = np.clip(src, 0, s - 1)
+    cols = np.arange(s)
+    acc = sal[0].astype(np.float32).copy()
+    back = np.zeros((n, s), np.int16)
+    jumped = np.zeros((n, s), bool)
+    for t in range(1, n):
+        cand = acc[src] + trans
+        j = np.argmax(cand, 0)
+        best = cand[j, cols]
+        top = int(np.argmax(acc))
+        via_jump = acc[top] - JUMP_COST
+        take = via_jump > best
+        back[t] = np.where(take, top, src[j, cols])
+        jumped[t] = take
+        acc = np.where(take, via_jump, best) + sal[t]
+    path = np.empty(n, int)
+    flag = np.zeros(n, bool)
+    path[-1] = int(np.argmax(acc))
+    for t in range(n - 1, 0, -1):
+        flag[t] = jumped[t, path[t]]
+        path[t - 1] = back[t, path[t]]
+    return path, flag
+
+
+def split_segments(voiced: np.ndarray, flag: np.ndarray) -> list:
+    """Runs of voiced frames with no jump inside, as (start, stop)."""
+    n = len(voiced)
+    cut = flag.copy()
+    cut[0] = True
+    cut[1:] |= voiced[1:] & ~voiced[:-1]
+    out = []
+    for a in np.flatnonzero(cut & voiced):
+        b = a + 1
+        while b < n and voiced[b] and not cut[b]:
+            b += 1
+        if b - a >= MIN_SEG:
+            out.append((int(a), int(b)))
+    return out
+
+
+def ridge_ratio(sal: np.ndarray, path: np.ndarray, t: int, lo: int, hi: int):
+    """ln(period after / period before) for the jump arriving at frame t, read from frames in [lo, hi) in which the
+    ridge left and the ridge joined are both visible at once. None if they are not, or are one and the same."""
+    s = sal.shape[1]
+    b0, b1 = int(path[t - 1]), int(path[t])
+    est = []
+    for f in range(max(lo, t - RATIO_LOOK), min(hi, t + RATIO_LOOK)):
+        on = int(path[f])
+        c = (b1 + on - b0) if f < t else (b0 + on - b1)
+        a, b = max(0, c - RATIO_REACH), min(s, c + RATIO_REACH + 1)
+        if b - a < 3:
+            continue
+        j = a + int(np.argmax(sal[f, a:b]))
+        if j in (a, b - 1) or sal[f, j] < max(RATIO_MIN_SAL, RATIO_REL * sal[f, on]):
+            continue
+        y0, y1, y2 = sal[f, j - 1], sal[f, j], sal[f, j + 1]
+        pos = j + 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2 - 1e-12)
+        est.append((pos - on) * STEP if f < t else (on - pos) * STEP)
+    if len(est) < 2 or abs(np.median(est)) < RATIO_MIN_LOG:
+        return None
+    return float(np.median(est))
+
+
+# ------------------------------------------------------------------------------------- pass 2: the interpretation
+
+def valid_labels(n_cyl: int) -> np.ndarray:
+    return np.arange(1, (LABELS_PER_CYL * n_cyl if n_cyl > 0 else 16) + 1, dtype=float)
+
+
+def label_prior(m: float, n_cyl: int) -> float:
+    """How usual it is for the strongest repeat to occur m times per engine cycle."""
+    if n_cyl <= 0:
+        return 0.3
+    if m == n_cyl:
+        return 1.0
+    if m == 2 * n_cyl or (n_cyl % 2 == 0 and m == n_cyl / 2):
+        return 0.5
+    if m == 1 or n_cyl % int(m) == 0:
+        return 0.3
+    if m > 2 * n_cyl:
+        return 0.1 if m % n_cyl == 0 else 0.03
+    return 0.1
+
+
+def prior_cost(rpm: np.ndarray, times: np.ndarray, hints: dict) -> float:
+    """How badly a candidate RPM track disagrees with what is known about the car and the clip (0 = fits)."""
+    idle, red = float(hints["idle_rpm"]), float(hints["redline_rpm"])
+    kind = hints.get("kind", "")
+    lr = np.log2(rpm)
+    lo, med, hi = np.percentile(lr, [5, 50, 95])
+
+    def outside(x, a, b, sigma):
+        d = max(a - x, x - b, 0.0)
+        return 0.5 * (d / sigma) ** 2
+
+    cost = outside(lo, np.log2(0.75 * idle), 99.0, 0.10) + outside(hi, -99.0, np.log2(1.08 * red), 0.10)
+    if kind == "idle":
+        cost += outside(med, np.log2(0.85 * idle), np.log2(1.25 * idle), 0.12)
+    elif kind in ("rev", "sweep"):
+        cost += outside(lo, np.log2(0.8 * idle), np.log2(1.5 * idle), 0.15)
+    elif kind == "cold_start":
+        tail = np.median(lr[int(0.7 * len(lr)):])
+        cost += outside(tail, np.log2(0.85 * idle), np.log2(2.0 * idle), 0.15)
+    elif kind == "limiter":
+        cost += outside(hi, np.log2(0.85 * red), np.log2(1.08 * red), 0.12)
+    if hints.get("rpm_min"):
+        cost += outside(lo, np.log2(float(hints["rpm_min"])) - 0.07, 99.0, 0.04)
+    if hints.get("rpm_max"):
+        cost += outside(hi, -99.0, np.log2(float(hints["rpm_max"])) + 0.07, 0.04)
+    for t_a, r_a in hints.get("anchors") or []:
+        i = int(np.argmin(np.abs(times - float(t_a))))
+        if abs(times[i] - float(t_a)) < 0.5:
+            cost += 0.5 * ((lr[i] - np.log2(float(r_a))) / 0.08) ** 2
+    return float(cost)
+
+
+def _edge(lp: np.ndarray, at_end: bool):
+    """Value and slope (per frame) of the log period at one end of a segment."""
+    k = min(FIT_FRAMES, len(lp))
+    part = lp[-k:] if at_end else lp[:k]
+    x = np.arange(k) - (k - 1 if at_end else 0)
+    if k < 4:
+        return float(np.median(part)), 0.0
+    slope = float(np.clip(np.polyfit(x, part, 1)[0], -MAX_SLOPE * HOP_S, MAX_SLOPE * HOP_S))
+    return float(np.median(part - slope * x)), slope
+
+
+def link_cost(seg_a: tuple, seg_b: tuple, lp: np.ndarray, ln_lab: np.ndarray, measured=None) -> np.ndarray:
+    """cost[a, b] of labelling two consecutive segments a and b. If the two ridges were seen side by side, their
+    period ratio is the label ratio. Otherwise the engine speed implied on both sides of the gap must be reachable
+    within it."""
+    d_lab = ln_lab[None, :] - ln_lab[:, None]
+    if measured is not None:
+        return np.minimum(0.5 * ((measured + d_lab) / RATIO_SIGMA) ** 2, LINK_CAP)
+    (a0, b0), (a1, b1) = seg_a, seg_b
+    gap = a1 - (b0 - 1)
+    reach = min(gap / 2.0, EXTRAP_FRAMES)
+    v0, s0 = _edge(lp[a0:b0], True)
+    v1, s1 = _edge(lp[a1:b1], False)
+    d_period = (v1 - s1 * reach) - (v0 + s0 * reach)
+    rest = (gap - 2 * reach) * HOP_S
+    d_rpm = -d_period - d_lab
+    over = np.maximum(d_rpm - LINK_RISE * rest, 0.0) + np.maximum(-d_rpm - LINK_FALL * rest, 0.0)
+    return np.minimum(0.5 * (over / LINK_SIGMA) ** 2, LINK_CAP)
+
+
+def chain_best(unary: np.ndarray, links: list, anchor: int, label: int):
+    """Cheapest labelling of a chain of segments with segment `anchor` fixed to `label`."""
+    k, m = unary.shape
+    u = unary.copy()
+    u[anchor] = np.inf
+    u[anchor, label] = unary[anchor, label]
+    acc = u[0].copy()
+    back = np.zeros((k, m), int)
+    cols = np.arange(m)
+    for s in range(1, k):
+        tot = acc[:, None] + links[s - 1]
+        back[s] = np.argmin(tot, 0)
+        acc = tot[back[s], cols] + u[s]
+    lab = np.empty(k, int)
+    lab[-1] = int(np.argmin(acc))
+    cost = float(acc[lab[-1]])
+    for s in range(k - 1, 0, -1):
+        lab[s - 1] = back[s, lab[s]]
+    return lab, cost
+
+
+def interpret(segs: list, period: np.ndarray, z: np.ndarray, times: np.ndarray, hints: dict, ratios: dict,
+              rpm_of_period: float):
+    """Label every segment with its repeats per engine cycle. Returns (label per segment, details)."""
+    n_cyl = int(hints.get("cylinders") or 0)
+    labels = valid_labels(n_cyl)
+    idle, redline = float(hints["idle_rpm"]), float(hints["redline_rpm"])
+    lo = np.log2(max(0.75 * idle, 0.95 * float(hints.get("rpm_min") or 0)))
+    hi = np.log2(min(1.08 * redline, 1.05 * float(hints.get("rpm_max") or 1e9)))
+    lp, ln_lab = np.log(period), np.log(labels)
+    total = sum(b - a for a, b in segs)
+    log_prior = np.log([label_prior(m, n_cyl) for m in labels])
+    unary = np.zeros((len(segs), len(labels)))
+    for i, (a, b) in enumerate(segs):
+        lr = np.log2(rpm_of_period / period[a:b])[:, None] - np.log2(labels)[None, :]
+        out = np.maximum(lo - lr, 0) + np.maximum(lr - hi, 0)
+        unary[i] = (b - a) / total * (np.minimum(0.5 * (out / RANGE_SIGMA) ** 2, 8.0).mean(0) - log_prior)
+        for t_a, r_a in hints.get("anchors") or []:
+            k = int(round(float(t_a) / HOP_S))
+            if a <= k < b:
+                unary[i] += 0.5 * ((lr[k - a] - np.log2(float(r_a))) / ANCHOR_SIGMA) ** 2
+    strength = np.array([np.clip((np.median(z[a:b]) - VOICE_Z) / 2.0, 0.1, 1.0) if LINK_Z_WEIGHT else 1.0
+                         for a, b in segs])
+    links = [link_cost(segs[i], segs[i + 1], lp, ln_lab, ratios.get(i)) * min(strength[i], strength[i + 1])
+             for i in range(len(segs) - 1)]
+
+    # islands: chains of segments joined by gaps short enough for continuity to decide the label ratio
+    isl_of = np.zeros(len(segs), int)
+    for i in range(1, len(segs)):
+        isl_of[i] = isl_of[i - 1] + ((segs[i][0] - segs[i - 1][1] + 1) * HOP_S > TIGHT_GAP_S)
+    islands = []
+    for k in range(isl_of[-1] + 1):
+        idx = np.flatnonzero(isl_of == k)
+        sizes = [segs[i][1] - segs[i][0] for i in idx]
+        anchor = int(np.argmax(sizes))
+        seen, cands = set(), []
+        for m in range(len(labels)):
+            lab, cost = chain_best(unary[idx], links[idx[0]:idx[-1]], anchor, m)
+            if np.isfinite(cost) and tuple(lab) not in seen:
+                seen.add(tuple(lab))
+                cands.append((cost, lab))
+        cands.sort(key=lambda c: c[0])
+        islands.append({"idx": idx, "cands": cands, "frames": int(sum(sizes)), "anchor": int(idx[anchor])})
+
+    def clip_cost(choice):
+        lab = np.empty(len(segs), int)
+        cost = 0.0
+        for isl, c in zip(islands, choice):
+            lab[isl["idx"]] = isl["cands"][c][1]
+            cost += isl["cands"][c][0]
+        for i in range(1, len(segs)):
+            if isl_of[i] != isl_of[i - 1]:
+                cost += links[i - 1][lab[i - 1], lab[i]]
+        rpm = np.concatenate([rpm_of_period / (period[a:b] * labels[lab[i]]) for i, (a, b) in enumerate(segs)])
+        t = np.concatenate([times[a:b] for a, b in segs])
+        return cost + prior_cost(rpm, t, hints), lab
+
+    choice = [0] * len(islands)
+    best, lab = clip_cost(choice)
+    order = np.argsort([-isl["frames"] for isl in islands], kind="stable")
+    for _ in range(6):
+        changed = False
+        for k in order:
+            for c in range(len(islands[k]["cands"])):
+                if c == choice[k]:
+                    continue
+                trial = list(choice)
+                trial[k] = c
+                cost, tl = clip_cost(trial)
+                if cost < best - 1e-9:
+                    best, lab, choice, changed = cost, tl, trial, True
+        if not changed:
+            break
+
+    # the nearest competing readings: the largest island labelled differently
+    k = int(order[0])
+    ref = islands[k]["anchor"]
+    alts = []
+    for c in range(len(islands[k]["cands"])):
+        if c != choice[k]:
+            trial = list(choice)
+            trial[k] = c
+            cost, tl = clip_cost(trial)
+            alts.append((float(cost - best), float(labels[lab[ref]] / labels[tl[ref]])))
+    alts.sort()
+    return labels[lab], {"cost": float(best), "segments": len(segs), "islands": len(islands),
+                         "label_switches": int(np.sum(lab[1:] != lab[:-1])),
+                         "alternatives": [{"extra_cost": round(c, 2), "rpm_factor": round(r, 3)} for c, r in alts[:3]]}
+
+
+def _warnings(info: dict, hints: dict) -> list:
+    out = []
+    pinned = bool(hints.get("rpm_min") or hints.get("rpm_max") or hints.get("anchors"))
+    alts = info.get("alternatives") or []
+    if alts and alts[0]["extra_cost"] < AMBIGUOUS_COST:
+        out.append(f"The engine order is ambiguous: the whole track could also be x{alts[0]['rpm_factor']:g} of what "
+                   "is shown. Pin it with rpm_hint or anchors.")
+    elif hints.get("kind") in ("hold", "driving") and not pinned:
+        out.append("A steady clip cannot tell engine orders apart by itself; the RPM shown rests on the cylinder "
+                   "count alone. Give rpm_hint if you know the RPM.")
+    if info.get("label_switches", 0) >= MANY_SWITCHES:
+        out.append(f"The dominant engine order changes {info['label_switches']} times in this clip; check that the "
+                   "RPM line has no steps in the spectrogram.")
+    return out
+
+
+def track(y: np.ndarray, sr: int, hints: dict) -> dict:
+    """RPM against time. hints: cylinders, idle_rpm, redline_rpm, kind and optionally cycle_revs, rpm_min, rpm_max,
+    anchors [[time_s, rpm], ...]. Returns times, rpm (NaN where the engine is not tracked), confidence, info."""
+    n_cyl = int(hints.get("cylinders") or 0)
+    idle, redline = float(hints["idle_rpm"]), float(hints["redline_rpm"])
+    rpm_of_period = 60.0 * float(hints.get("cycle_revs") or 2) * SR_A      # rpm = rpm_of_period / (period * label)
+    chans = front_end(y, sr)
+    n = 1 + (len(chans[0]) - 1) // HOP
+    times = np.arange(n) * HOP_S
+    rpm = np.full(n, np.nan)
+    conf = np.zeros(n)
+    info = {"segments": 0, "warnings": []}
+    if n < 2 * MIN_SEG or not np.any(chans[0]):
+        return {"times": times, "rpm": rpm, "confidence": conf, "info": info}
+    sal = period_salience(chans, n)
+    off = quiet_frames(chans[0], n)
+    sal[off] = 0.0
+
+    labels = valid_labels(n_cyl)
+    rpm_low = np.maximum(rpm_of_period / (PERIODS * labels.max()), 0.3 * idle)
+    shrink = np.clip(np.log1p(RISE_PER_S * redline * HOP_S / rpm_low) / STEP, 2.0, MAX_RISE_LOG_PER_S * HOP_S / STEP)
+    path, flag = follow(sal, shrink, FALL_PER_S * HOP_S / STEP)
+    raw = PERIODS[path]
+    rate = -np.gradient(ndimage.uniform_filter1d(np.log(raw), 5)) / HOP_S
+    rate[ndimage.maximum_filter1d(flag.astype(np.uint8), 7) > 0] = 0.0
+    period, z = refine(chans, raw.copy(), rate)
+    voiced = ~off & two_state(np.clip(z - VOICE_Z, -3, 3), VOICE_SWITCH)
+
+    segs = split_segments(voiced, flag)
+    if not segs:
+        return {"times": times, "rpm": rpm, "confidence": conf, "info": info}
+    ratios = {}
+    for i in range(len(segs) - 1):
+        (a0, b0), (a1, b1) = segs[i], segs[i + 1]
+        if a1 == b0 and flag[a1]:
+            r = ridge_ratio(sal, path, a1, a0, b1)
+            if r is not None:
+                ratios[i] = r
+    seg_labels, info = interpret(segs, period, z, times, hints, ratios, rpm_of_period)
+    for (a, b), m in zip(segs, seg_labels):
+        rpm[a:b] = rpm_of_period / (period[a:b] * m)
+        conf[a:b] = 1.0 - np.exp(-np.maximum(z[a:b] - VOICE_Z, 0.0) / 4.0)
+    faint = ndimage.median_filter(conf, CONF_SPAN, mode="nearest") < CONF_FLOOR
+    rpm[faint], conf[faint] = np.nan, 0.0
+    info["warnings"] = _warnings(info, hints)
+    return {"times": times, "rpm": rpm, "confidence": conf, "info": info}

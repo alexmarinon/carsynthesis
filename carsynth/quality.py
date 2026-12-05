@@ -96,7 +96,7 @@ def grade(metrics: dict, source_seconds: float | None, max_shift: float | None, 
     elif metrics["seam"] > SEAM_WARN:
         flag(1, f"possible seam ({metrics['seam']:.1f}x)")
     if source_seconds is not None and source_seconds < THIN_SOURCE_S:
-        flag(1, f"only {source_seconds:.2f} s of source material")
+        flag(1, f"only {source_seconds:.2f} s of recording near this RPM")
     if max_shift is not None and max_shift > SHIFT_WARN:
         flag(1, f"source pitched by up to {100 * max_shift:.0f} %")
     if mean_conf is not None and mean_conf < 0.5:

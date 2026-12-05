@@ -100,6 +100,7 @@ def main():
             y = np.asarray(res["audio"], np.float64)
             n_cyc = int(res["n_cycles"])
             row["built"] = True
+            row["meta"] = {k: v for k, v in (res.get("meta") or {}).items() if isinstance(v, (int, float, str))}
             row["dur_s"] = len(y) / SR
             row["len_ok"] = bool(abs(len(y) - n_cyc * 120.0 / target * SR) <= 1.0) and CFG["min_s"] - 0.05 <= len(y) / SR <= CFG["max_s"] + 0.05
             row["finite"] = bool(np.all(np.isfinite(y)))

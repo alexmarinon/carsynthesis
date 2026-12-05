@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / "_cache"
 RESULTS = ROOT / "_results"
 SR = se.SR
+LAYOUT_ALIAS: dict = {}
 
 
 def load_impl(spec: str):
@@ -56,7 +57,7 @@ def hints_for(engine: str, kind: str, position: str) -> dict:
     eng = se.ENGINES[engine]
     return {
         "cylinders": eng.cylinders,
-        "layout": engine,
+        "layout": LAYOUT_ALIAS.get(engine, engine),
         "idle_rpm": float(round(eng.idle_rpm / 50.0) * 50),
         "redline_rpm": float(eng.redline_rpm),
         "kind": kind,

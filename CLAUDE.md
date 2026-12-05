@@ -35,6 +35,10 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    `carsynth new` guesses labels from file names and writes `TODO` where it cannot. If a description does not
    say where the microphone was or what the engine was doing, ask; never guess silently.
 
+   A steady clip (`hold`, `driving`) cannot tell engine orders apart by itself. Ask the user what RPM it was
+   at and set `rpm_hint: {min, max}` about 15 % either side. Without it the RPM rests on the cylinder count
+   alone and may be out by a whole-number ratio.
+
 3. **Check the tracking before building anything.**
 
    ```bash
@@ -47,6 +51,13 @@ do not process real recordings until it prints `SELFTEST PASSED`.
 
    - idle tracked at about 2x, 1.5x or 0.5x the stated idle: wrong engine order. Fix `layout` / `cylinders`,
      or pin the clip with `rpm_hint: {min, max}` or `anchors: [[time_s, rpm], ...]`.
+   - "engine order is ambiguous" or "a steady clip cannot tell engine orders apart": the track may be a
+     whole-number ratio off. Get the RPM from the user and set `rpm_hint`.
+   - the line stays flat, or steps by 2x, while the harmonics in the spectrogram sweep through it: on real
+     cars the loudest harmonic often sits on an exhaust resonance and hands over to the next harmonic as
+     the revs change. Add `anchors` where the RPM is known (idle before and after a blip, the peak the user
+     reports, the limiter) until the line follows one harmonic through the whole rev. Quick blips of
+     boxer and cross-plane V8 engines are the hardest case; prefer their sweeps and holds.
    - talking, wind, a second car: cut it with `trim: [start_s, end_s]`, or set `use: false`.
 
    Re-run `analyse` until the tracks are right. Loops built on a wrong track are wrong in pitch and cannot be
@@ -91,7 +102,8 @@ do not process real recordings until it prints `SELFTEST PASSED`.
 | `carsynth/pipeline.py` | orchestration, levels, coverage, advice |
 | `carsynth/report.py`, `report_template.html` | QA report and interactive preview |
 | `carsynth/testing/synth_engine.py` | engine simulator with exact ground truth |
-| `bench/` | benchmark harness for the tracker and loop builder |
+| `bench/` | benchmark harness for the tracker and loop builder (synthetic, held-out and real audio) |
+| `proto/` | baseline and the alternative loop builder the benchmark compares against |
 
 ## Tests
 
