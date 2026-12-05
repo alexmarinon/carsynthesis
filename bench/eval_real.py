@@ -1,9 +1,11 @@
 """Score a tracker and a loop builder on real engine audio (see real_fixture.py, fetch_real.sh).
 
-    python bench/eval_real.py tracker carsynth.rpm:track
+    python bench/eval_real.py tracker carsynth.rpm:track [--hint] [--anchors N]
     python bench/eval_real.py loops carsynth.loops:build_loop [--tracks truth|carsynth.rpm:track]
 
 tracker: every original loop as a steady clip, plus idle / rev / sweep / hold clips replayed from the loop bank (mp3).
+         --hint gives every original loop the rpm_hint a user reading the tachometer would give (0.8x to 1.25x the truth),
+         --anchors N gives every replayed rev / sweep / hold clip N evenly spaced [time, rpm] anchors.
 loops:   loops rebuilt from the replayed revs and sweeps at the RPM of each original loop, compared with that original.
 """
 from __future__ import annotations
@@ -33,8 +35,16 @@ def run_tracker(a):
     track = load_impl(a.impl)
     rows = []
     for clip in tracker_cases():
+        hints = dict(clip["hints"])
+        running = clip["true_rpm"][clip["true_state"] == 2]
+        if a.hint and "_loop_" in clip["name"]:
+            hints["rpm_min"], hints["rpm_max"] = 0.8 * float(np.median(running)), 1.25 * float(np.median(running))
+        if a.anchors and "_loop_" not in clip["name"] and clip["kind"] != "idle":
+            dur = len(clip["y"]) / clip["sr"]
+            hints["anchors"] = [[float(t), float(clip["true_rpm"][int(t * clip["sr"])])]
+                                for t in np.linspace(0.5, dur - 0.5, a.anchors)]
         try:
-            est = track(clip["y"].copy(), clip["sr"], dict(clip["hints"]))
+            est = track(clip["y"].copy(), clip["sr"], hints)
         except Exception as ex:  # noqa: BLE001
             print(f"{clip['name']}: EXCEPTION {ex!r}")
             est = {"times": [], "rpm": [], "confidence": []}
@@ -44,8 +54,9 @@ def run_tracker(a):
               f"fine med {row['fine_median_pct']:.3f}%  {row['ratio_errors'] or ''}")
     g = np.array([r["gross_pct"] for r in rows])
     steady = np.array(["_loop_" in r["name"] for r in rows])
-    summary = {"impl": a.impl, "n": len(rows), "mean_gross_pct": float(g.mean()), "worst_gross_pct": float(g.max()),
+    summary = {"impl": a.impl, "hint": a.hint, "anchors": a.anchors, "n": len(rows), "mean_gross_pct": float(g.mean()), "worst_gross_pct": float(g.max()),
                "clips_over_2pct_gross": int((g > 2).sum()), "original_loops_mean_gross_pct": float(g[steady].mean()),
+               "original_loops_over_2pct_gross": int((g[steady] > 2).sum()), "original_loops": int(steady.sum()),
                "replayed_mean_gross_pct": float(g[~steady].mean()),
                "mean_fine_median_pct": float(np.nanmean([r["fine_median_pct"] for r in rows]))}
     return summary, [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
@@ -107,13 +118,16 @@ def main():
     ap.add_argument("what", choices=("tracker", "loops"))
     ap.add_argument("impl")
     ap.add_argument("--tracks", default="truth")
+    ap.add_argument("--hint", action="store_true")
+    ap.add_argument("--anchors", type=int, default=0)
     a = ap.parse_args()
     if not rf.available():
         sys.exit("no real fixtures: run bench/fetch_real.sh first")
     summary, rows = run_tracker(a) if a.what == "tracker" else run_loops(a)
     print("\nSUMMARY", json.dumps(summary, indent=1))
     RESULTS.mkdir(exist_ok=True)
-    (RESULTS / f"real_{a.what}_{a.impl.replace(':', '_')}_{a.tracks.replace(':', '_')}.json").write_text(
+    tag = f"{'_hint' if a.hint else ''}{f'_anchors{a.anchors}' if a.anchors else ''}"
+    (RESULTS / f"real_{a.what}_{a.impl.replace(':', '_')}_{a.tracks.replace(':', '_')}{tag}.json").write_text(
         json.dumps({"summary": summary, "rows": rows}, indent=1))
 
 

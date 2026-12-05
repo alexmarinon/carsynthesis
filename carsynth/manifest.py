@@ -70,6 +70,7 @@ class Clip:
     rpm_max: float | None = None
     anchors: list = field(default_factory=list)
     use: bool = True
+    checked: bool = False
 
     @property
     def id(self) -> str:
@@ -173,7 +174,7 @@ def load(path: Path) -> Manifest:
         anchors = [(float(t), float(r)) for t, r in (c.get("anchors") or [])]
         clip = Clip(str(_require(c, "file", where)), pos, kind, str(c.get("notes", "")), trim,
                     float(hint["min"]) if "min" in hint else None, float(hint["max"]) if "max" in hint else None,
-                    anchors, bool(c.get("use", True)))
+                    anchors, bool(c.get("use", True)), bool(c.get("checked", False)))
         if not (path.parent / clip.file).exists():
             raise ManifestError(f"{where}: file not found: {clip.file}")
         clips.append(clip)

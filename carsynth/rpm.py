@@ -10,7 +10,7 @@ import numpy as np
 from scipy import fft as sfft
 from scipy import ndimage, signal
 
-VERSION = "6"
+VERSION = "7"
 
 SR_A = 12000
 HOP_S = 0.01
@@ -27,8 +27,9 @@ MAX_WARP = 0.8
 SUB_DIVISORS = (2, 3, 5, 7)
 BLOCK = 1024
 
-CONF_FLOOR = 0.3              # a frame is reported only where the median confidence over CONF_SPAN frames
-CONF_SPAN = 25                # reaches this; noise passes the voicing test in short bursts, an engine in long runs
+SAL_FLOOR = 0.06              # median salience of the followed period over SAL_SPAN frames below which a frame is
+SAL_FULL = 0.10               # not reported (broadband noise stays under it, engines over it); full confidence
+SAL_SPAN = 25
 SILENCE_DB = -35.0
 VOICE_Z = 2.0
 VOICE_SWITCH = 5.0
@@ -493,7 +494,7 @@ def _warnings(info: dict, hints: dict) -> list:
     out = []
     pinned = bool(hints.get("rpm_min") or hints.get("rpm_max") or hints.get("anchors"))
     alts = info.get("alternatives") or []
-    if alts and alts[0]["extra_cost"] < AMBIGUOUS_COST:
+    if alts and alts[0]["extra_cost"] < AMBIGUOUS_COST and hints.get("kind") != "idle":
         out.append(f"The engine order is ambiguous: the whole track could also be x{alts[0]['rpm_factor']:g} of what "
                    "is shown. Pin it with rpm_hint or anchors.")
     elif hints.get("kind") in ("hold", "driving") and not pinned:
@@ -544,10 +545,12 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
             if r is not None:
                 ratios[i] = r
     seg_labels, info = interpret(segs, period, z, times, hints, ratios, rpm_of_period)
+    strength = ndimage.median_filter(sal[np.arange(n), path], SAL_SPAN, mode="nearest")
     for (a, b), m in zip(segs, seg_labels):
         rpm[a:b] = rpm_of_period / (period[a:b] * m)
-        conf[a:b] = 1.0 - np.exp(-np.maximum(z[a:b] - VOICE_Z, 0.0) / 4.0)
-    faint = ndimage.median_filter(conf, CONF_SPAN, mode="nearest") < CONF_FLOOR
+        conf[a:b] = np.maximum(1.0 - np.exp(-np.maximum(z[a:b] - VOICE_Z, 0.0) / 4.0),
+                               np.clip((strength[a:b] - SAL_FLOOR) / (SAL_FULL - SAL_FLOOR), 0.0, 1.0))
+    faint = strength < SAL_FLOOR
     rpm[faint], conf[faint] = np.nan, 0.0
     info["warnings"] = _warnings(info, hints)
     return {"times": times, "rpm": rpm, "confidence": conf, "info": info}

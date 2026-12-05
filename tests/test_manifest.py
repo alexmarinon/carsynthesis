@@ -36,6 +36,8 @@ def test_load_good(tmp_path):
     assert man.slug == "test_car"
     assert man.engine.cylinders == 8 and man.engine.cycle_revs == 2.0
     assert man.clips[0].rpm_max == 6000 and man.clips[0].anchors == [(1.5, 3000.0)]
+    assert man.clips[0].checked is False
+    assert manifest.load(tmp_path / "car.yaml").clips[0].use is True
     assert man.output.loads == ("on", "off") and man.output.rpms == "auto"
 
 
@@ -61,3 +63,8 @@ def test_draft_round_trips(tmp_path):
     (tmp_path / "car.yaml").write_text(text.replace("TODO", "exhaust", 1).replace("TODO", "idle", 1))
     man = manifest.load(tmp_path)
     assert [c.kind for c in man.clips] == ["idle", "rev"]
+
+
+def test_checked_flag(tmp_path):
+    man = manifest.load(write_car(tmp_path, GOOD.replace("kind: rev,", "kind: rev, checked: true,")))
+    assert man.clips[0].checked is True

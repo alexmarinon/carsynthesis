@@ -89,6 +89,7 @@ clips:
     kind: rev
     trim: [2.0, 21.5]                     # seconds to keep
     anchors: [[4.2, 3000]]                # known RPM at a known time
+    checked: true                         # the RPM overlay of this clip was compared with its spectrogram
   - file: raw/interior_idle.mp3
     position: interior
     kind: idle
@@ -132,7 +133,8 @@ cars/<slug>/out/
   in a game engine without phasing.
 - `on` loops come from material where RPM was rising or held, `off` loops from falling RPM.
 - Grades: **A** ship, **B** listen first, **C** do not ship. Each grade lists its reasons (seam, pitch,
-  too little recording near that RPM, source pitched too far, low tracking confidence, derived).
+  too little recording near that RPM, source pitched too far, low tracking confidence, derived, or drawn
+  from a recording whose RPM track was flagged and has not been marked `checked`).
 
 ## How it works
 

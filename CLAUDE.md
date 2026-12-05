@@ -63,6 +63,12 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    Re-run `analyse` until the tracks are right. Loops built on a wrong track are wrong in pitch and cannot be
    rescued later.
 
+   Warnings about the engine order, order changes or jumps put the RPM track itself in doubt, and every loop
+   that draws on such a clip is held at grade B. Some of these warnings stay even when the track is right (on
+   real cars the loudest harmonic changes during a rev). Once the overlay of a flagged clip has been looked
+   at and the line follows one harmonic from start to end, set `checked: true` on that clip. Never set it
+   without looking, and remove it again after any change to the clip's `trim`, `rpm_hint` or `anchors`.
+
 4. **Build.**
 
    ```bash

@@ -31,6 +31,7 @@ class Tracked:
     direction: np.ndarray
     info: dict
     warnings: list = field(default_factory=list)
+    doubts: list = field(default_factory=list)
 
     @property
     def hop(self) -> float:
@@ -55,6 +56,7 @@ class Loop:
     gain_db: float = 0.0
     file: str = ""
     used_seconds: float | None = None
+    unchecked: list = field(default_factory=list)
 
 
 @dataclass
@@ -132,12 +134,17 @@ def track_clip(man: Manifest, clip: Clip, use_cache: bool = True) -> Tracked:
         np.savez(cache, times=times, rpm=rpm, conf=conf, notes=json.dumps(notes))
     info = audio_io.probe(man.clip_path(clip))
     tr = Tracked(clip, y, times, rpm, conf, direction_of(times, rpm, clip.kind), info)
-    tr.warnings = clip_warnings(man, tr) + notes
+    tr.warnings, jumps = clip_warnings(man, tr)
+    tr.doubts = jumps + notes
+    tr.warnings += notes
+    if tr.doubts and clip.checked:
+        tr.warnings.append("Marked checked in car.yaml: loops from this clip are not downgraded for the warnings above.")
     return tr
 
 
-def clip_warnings(man: Manifest, tr: Tracked) -> list:
-    w = []
+def clip_warnings(man: Manifest, tr: Tracked) -> tuple:
+    """(all warnings, the ones among them that put the RPM track itself in doubt)."""
+    w, doubt = [], []
     eng = man.engine
     peak = float(np.abs(tr.y).max())
     if peak >= 0.999 and np.mean(np.abs(tr.y) >= 0.98) > 1e-4:
@@ -147,7 +154,7 @@ def clip_warnings(man: Manifest, tr: Tracked) -> list:
     ok = np.isfinite(tr.rpm)
     if ok.mean() < 0.2:
         w.append("The engine was tracked in under 20 % of the clip. Check the labels, or add rpm_hint / anchors.")
-        return w
+        return w, doubt
     r = tr.rpm[ok]
     if tr.clip.kind == "idle":
         med = float(np.median(r))
@@ -163,8 +170,8 @@ def clip_warnings(man: Manifest, tr: Tracked) -> list:
         w.append(f"Low tracking confidence for {low.sum() * tr.hop:.1f} s ({txt}); those parts are not used for loops.")
     jump = np.abs(np.diff(np.log(np.where(ok, tr.rpm, np.nan))))
     if np.nansum(jump > 0.25) > 0:
-        w.append("The RPM track has sudden jumps; look at the spectrogram overlay before trusting loops from this clip.")
-    return w
+        doubt.append("The RPM track has sudden jumps; look at the spectrogram overlay before trusting loops from this clip.")
+    return w + doubt, doubt
 
 
 def _spans(mask: np.ndarray, times: np.ndarray) -> list:
@@ -233,9 +240,11 @@ def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets:
         meta = res.get("meta", {})
         near = [load_mask(t, load) & (np.abs(np.nan_to_num(t.rpm) / target - 1) < REACH) for t in mine]
         confs = [float(np.mean(t.conf[m])) for t, m in zip(mine, near) if m.any()]
+        flagged = {t.clip.id: t.clip.file for t in mine if t.doubts and not t.clip.checked}
         out.append(Loop(pos, load, float(target), np.asarray(res["audio"], np.float64), int(res["n_cycles"]),
                         cover, meta.get("max_shift"), meta.get("sources", []),
-                        float(np.mean(confs)) if confs else None, used_seconds=meta.get("source_seconds")))
+                        float(np.mean(confs)) if confs else None, used_seconds=meta.get("source_seconds"),
+                        unchecked=[Path(flagged[i]).name for i in meta.get("sources", []) if i in flagged]))
         log(f"  {pos:11s} {load:3s} {target:6.0f} rpm  {len(res['audio']) / SR:.2f} s  from {cover:.2f} s within "
             f"{100 * REACH:.0f} %, {meta.get('planner', '?')}")
     return out
@@ -263,7 +272,8 @@ def derive_positions(man: Manifest, loops: list) -> list:
                 continue
             audio = position_eq.apply_curve(lp.audio, SR, freqs, gain)
             made.append(Loop(d.position, lp.load, lp.rpm, audio, lp.n_cycles, lp.source_seconds, lp.max_shift,
-                             lp.sources, lp.mean_conf, derived=True, used_seconds=lp.used_seconds))
+                             lp.sources, lp.mean_conf, derived=True, used_seconds=lp.used_seconds,
+                             unchecked=list(lp.unchecked)))
             log(f"  {d.position:11s} {lp.load:3s} {lp.rpm:6.0f} rpm  derived from {d.source}")
     return made
 
@@ -386,7 +396,8 @@ def write_oneshots(man: Manifest, shots: list, out_dir: Path) -> None:
 def grade_loops(man: Manifest, loops: list) -> None:
     for lp in loops:
         lp.metrics = quality.measure(lp.audio, SR, lp.rpm, lp.n_cycles, man.engine.cycle_revs)
-        lp.grade, lp.reasons = quality.grade(lp.metrics, lp.source_seconds, lp.max_shift, lp.derived, lp.mean_conf)
+        lp.grade, lp.reasons = quality.grade(lp.metrics, lp.source_seconds, lp.max_shift, lp.derived, lp.mean_conf,
+                                             lp.unchecked)
 
 
 def loop_filename(man: Manifest, lp: Loop) -> str:

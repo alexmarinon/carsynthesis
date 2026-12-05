@@ -34,3 +34,11 @@ def test_thin_source_and_derived_downgrade(good_loop):
     assert quality.grade(m, 0.1, 0.02)[0] == "B"
     assert quality.grade(m, 2.0, 0.02, derived=True)[0] == "B"
     assert quality.grade(m, 2.0, 0.2)[0] == "B"
+
+
+def test_unchecked_flagged_source_downgrades(good_loop):
+    loop, n_cycles = good_loop
+    m = quality.measure(loop * 0.3, SR, 3000.0, n_cycles)
+    g, reasons = quality.grade(m, 2.0, 0.02, unchecked=["revs.mp3"])
+    assert g == "B" and any("revs.mp3" in r for r in reasons)
+    assert quality.grade(m, 2.0, 0.02, unchecked=[]) == ("A", [])
