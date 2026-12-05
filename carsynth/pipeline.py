@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import __version__, audio_io, loops as loop_builder, oneshots, position as position_eq, quality, report, rpm as rpm_tracker
+from . import __version__, audio_io, export, loops as loop_builder, oneshots, position as position_eq, quality, report, rpm as rpm_tracker
 from .manifest import Clip, Manifest
 
 SR = audio_io.SR
@@ -17,6 +17,8 @@ REACH = 0.06
 MIN_CONF = 0.3
 RATE_THRESHOLD = 0.04
 MIN_COVERAGE_S = 0.12
+PHASE_HARMONICS = 48
+PHASE_GRID = 4096
 
 
 @dataclass
@@ -193,9 +195,13 @@ def plan_targets(man: Manifest, tracked: list) -> tuple:
         return idle, [r for r in rp if r > idle * 1.1]
     tops = [np.percentile(t.rpm[np.isfinite(t.rpm)], 99.5) for t in tracked if np.isfinite(t.rpm).sum() > 20]
     top = min(max(tops) if tops else idle, man.engine.redline_rpm * 1.02)
+    limit = top * (1 + REACH)
+    if out.spacing == "geometric":
+        q = 2.0 ** (out.semitones / 12.0)
+        n = int(np.floor(np.log(limit / idle) / np.log(q)))
+        return idle, [float(round(idle * q ** k / 10.0) * 10) for k in range(1, n + 1)]
     first = np.ceil(idle * 1.2 / out.step) * out.step
-    rp = np.arange(first, top * (1 + REACH) + 1e-6, out.step)
-    return idle, [float(r) for r in rp]
+    return idle, [float(r) for r in np.arange(first, limit + 1e-6, out.step)]
 
 
 def coverage_seconds(tracked: list, target: float, load: str) -> float:
@@ -296,6 +302,50 @@ def apply_levels(man: Manifest, loops: list) -> None:
             lp.gain_db = float(20 * np.log10(g * common))
 
 
+def cycle_harmonics(audio: np.ndarray, n_cycles: int, count: int = PHASE_HARMONICS) -> np.ndarray:
+    """Complex amplitude of the first engine-cycle harmonics of a periodic loop."""
+    spec = np.fft.rfft(audio)
+    idx = np.arange(1, count + 1) * n_cycles
+    out = np.zeros(count, complex)
+    ok = idx < len(spec)
+    out[ok] = spec[idx[ok]]
+    return out
+
+
+def phase_offset_cycles(ref: np.ndarray, other: np.ndarray) -> float:
+    """Delay, in engine cycles (0..1), that best lines `other` up with `ref` (both from cycle_harmonics)."""
+    cross = ref * np.conj(other)
+    grid = np.zeros(PHASE_GRID, complex)
+    grid[1:len(cross) + 1] = cross
+    corr = np.fft.ifft(grid).real
+    return float(np.argmax(corr)) / PHASE_GRID
+
+
+def align_phases(loops: list) -> None:
+    """Rotate every loop of a position so all start at the same point of the engine cycle.
+
+    Game engines advance all loops through the cycle at the same rate, so loops that start in phase stay in
+    phase and crossfade without comb filtering. Rotating a seamless loop is lossless.
+    """
+    for pos in {lp.position for lp in loops}:
+        mine = sorted((lp for lp in loops if lp.position == pos), key=lambda lp: (lp.rpm, lp.load != "any", lp.load != "on"))
+        last = {}
+        for lp in mine:
+            ref = None
+            if lp.load == "off" and last.get("on") is not None and last["on"][0] == lp.rpm:
+                ref = last["on"][1]
+            if ref is None:
+                prev = last.get(lp.load) or last.get("on") or last.get("any") or last.get("off")
+                ref = prev[1] if prev else None
+            if ref is not None:
+                phi = phase_offset_cycles(ref, cycle_harmonics(lp.audio, lp.n_cycles))
+                shift = int(round(phi * len(lp.audio) / lp.n_cycles))
+                lp.audio = np.roll(lp.audio, shift)
+            last[lp.load] = (lp.rpm, cycle_harmonics(lp.audio, lp.n_cycles))
+            if lp.load == "any":
+                last["on"] = last["off"] = last["any"]
+
+
 def extract_oneshots(man: Manifest, tracked: list, loops: list) -> list:
     """Engine-start samples, level-matched to the idle loop of the same position when there is one."""
     out = []
@@ -353,7 +403,7 @@ def write_loops(man: Manifest, loops: list, out_dir: Path) -> dict:
         lp.file = loop_filename(man, lp)
         audio = lp.audio
         if man.output.sample_rate != SR:
-            audio = _resample_loop(audio, SR, man.output.sample_rate)
+            audio = export._resample_loop(audio, SR, man.output.sample_rate)
         audio_io.write_loop(root / lp.file, audio, man.output.sample_rate, man.output.bit_depth, man.output.format)
     index = {
         "car": {"name": man.name, "slug": man.slug}, "engine": man.engine.hints(), "carsynth": __version__,
@@ -365,17 +415,6 @@ def write_loops(man: Manifest, loops: list, out_dir: Path) -> dict:
                    "metrics": {k: round(float(v), 4) for k, v in lp.metrics.items()}} for lp in loops],
     }
     return index
-
-
-def _resample_loop(audio: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
-    """Band-limited resampling of a periodic signal (exact, no edge effects)."""
-    n_out = int(round(len(audio) * sr_out / sr_in))
-    spec = np.fft.rfft(audio)
-    m = n_out // 2 + 1
-    out = np.zeros(m, complex)
-    k = min(m, len(spec))
-    out[:k] = spec[:k]
-    return np.fft.irfft(out, n_out) * (n_out / len(audio))
 
 
 def advice(man: Manifest, tracked: list, positions: list, idle: float, targets: list) -> list:
@@ -475,6 +514,7 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
         _clear(out_dir / "oneshots")
         index = {"car": {"name": man.name, "slug": man.slug}, "loops": []}
         if loops:
+            align_phases(loops)
             apply_levels(man, loops)
             grade_loops(man, loops)
             index = write_loops(man, loops, out_dir)
@@ -483,6 +523,9 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
         index["oneshots"] = [{"file": "oneshots/" + o.file, "position": o.position, "name": o.name,
                               "seconds": len(o.audio) / SR, "source": o.source} for o in shots]
         (out_dir / "loops.json").write_text(json.dumps(index, indent=1))
+        for preset in man.output.presets:
+            made = export.run(preset, man, loops, out_dir, SR)
+            log(f"export {preset}: {len(made)} files under {out_dir / 'export' / preset}")
     data = report_data(man, tracked, loops, idle, targets, shots)
     path = report.write_report(data, out_dir / "report.html")
     grades = {g: sum(1 for lp in loops if lp.grade == g) for g in "ABC"}

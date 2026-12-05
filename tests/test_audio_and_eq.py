@@ -13,6 +13,7 @@ def test_write_loop_embeds_loop_points(tmp_path, good_loop):
     path = tmp_path / "a.wav"
     audio_io.write_loop(path, loop * 0.5, SR, 24)
     assert audio_io.read_smpl_loop(path) == (0, len(loop) - 1)
+    assert b"cue " in path.read_bytes()[-64:]
     back, sr = sf.read(path)
     assert sr == SR and len(back) == len(loop)
     assert np.max(np.abs(back - loop * 0.5)) < 1e-5

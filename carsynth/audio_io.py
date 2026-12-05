@@ -79,9 +79,14 @@ def _smpl_chunk(sr: int, n_frames: int, midi_note: int = 60) -> bytes:
     return b"smpl" + struct.pack("<I", len(body)) + body
 
 
+def _cue_chunk() -> bytes:
+    body = struct.pack("<I", 1) + struct.pack("<II4sIII", 1, 0, b"data", 0, 0, 0)
+    return b"cue " + struct.pack("<I", len(body)) + body
+
+
 def write_audio(path: Path, audio: np.ndarray, sr: int, bit_depth: int = 24, fmt: str | None = None,
                 loop: bool = False) -> None:
-    """Write WAV/FLAC/OGG. With loop=True a WAV gets a 'smpl' chunk marking the whole file as one forward loop."""
+    """Write WAV/FLAC/OGG. With loop=True a WAV gets 'smpl' and 'cue ' chunks marking the whole file as one loop."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fmt = (fmt or path.suffix.lstrip(".")).lower()
@@ -94,7 +99,7 @@ def write_audio(path: Path, audio: np.ndarray, sr: int, bit_depth: int = 24, fmt
         if loop:
             with open(path, "r+b") as f:
                 f.seek(0, 2)
-                f.write(_smpl_chunk(sr, len(a)))
+                f.write(_smpl_chunk(sr, len(a)) + _cue_chunk())
                 size = f.tell() - 8
                 f.seek(4)
                 f.write(struct.pack("<I", size))

@@ -11,6 +11,7 @@ POSITIONS = ("exhaust", "engine_bay", "interior", "intake", "exterior")
 KINDS = ("idle", "rev", "sweep", "hold", "cold_start", "limiter", "driving")
 LOADS = ("on", "off")
 LEVEL_MODES = ("smooth", "natural", "equal")
+EXPORT_PRESETS = ("beamng", "sfz", "source")
 
 LAYOUTS = {
     "i2": 2, "i3": 3, "i4": 4, "i5": 5, "i6": 6, "v6": 6, "vr6": 6, "boxer4": 4, "boxer6": 6,
@@ -78,17 +79,19 @@ class Clip:
 @dataclass
 class Output:
     rpms: list | str = "auto"
+    spacing: str = "linear"
     step: float = 500.0
+    semitones: float = 3.0
     loads: tuple = LOADS
     positions: list | str = "auto"
     sample_rate: int = 48000
     bit_depth: int = 24
     format: str = "wav"
-    min_s: float = 1.5
+    min_s: float = 2.0
     max_s: float = 4.0
     level: str = "smooth"
     peak_dbfs: float = -1.0
-    preset: str = "generic"
+    presets: tuple = ()
 
 
 @dataclass
@@ -179,21 +182,29 @@ def load(path: Path) -> Manifest:
     if dup:
         raise ManifestError(f"clip file names must be unique after normalising: {sorted(dup)}")
     o = raw.get("output") or {}
-    loop_s = o.get("loop_seconds", [1.5, 4.0])
+    loop_s = o.get("loop_seconds", [2.0, 4.0])
     loads = tuple({True: "on", False: "off"}.get(v, v) if isinstance(v, bool) else str(v) for v in o.get("loads", LOADS))
-    out = Output(rpms=o.get("rpms", "auto"), step=float(o.get("step", 500)), loads=loads,
+    presets = o.get("export", [])
+    presets = tuple([presets] if isinstance(presets, str) else presets)
+    out = Output(rpms=o.get("rpms", "auto"), spacing=str(o.get("spacing", "linear")), step=float(o.get("step", 500)),
+                 semitones=float(o.get("semitones", 3.0)), loads=loads, presets=presets,
                  positions=o.get("positions", "auto"), sample_rate=int(o.get("sample_rate", 48000)),
                  bit_depth=int(o.get("bit_depth", 24)), format=str(o.get("format", "wav")).lower(),
                  min_s=float(loop_s[0]), max_s=float(loop_s[1]), level=str(o.get("level", "smooth")),
-                 peak_dbfs=float(o.get("peak_dbfs", -1.0)), preset=str(o.get("preset", "generic")))
+                 peak_dbfs=float(o.get("peak_dbfs", -1.0)))
     if out.level not in LEVEL_MODES:
         raise ManifestError(f"output.level '{out.level}' not in {LEVEL_MODES}")
     if out.bit_depth not in (16, 24, 32) or out.format not in ("wav", "flac", "ogg"):
         raise ManifestError("output: bit_depth must be 16/24/32 and format wav/flac/ogg")
     if out.rpms != "auto" and not (isinstance(out.rpms, list) and out.rpms and all(isinstance(r, (int, float)) and r > 0 for r in out.rpms)):
         raise ManifestError("output.rpms must be 'auto' or a list of positive numbers")
-    if out.step <= 0:
-        raise ManifestError("output.step must be positive")
+    if out.step <= 0 or not 0.5 <= out.semitones <= 12:
+        raise ManifestError("output.step must be positive and output.semitones between 0.5 and 12")
+    if out.spacing not in ("linear", "geometric"):
+        raise ManifestError("output.spacing must be linear or geometric")
+    bad = [x for x in out.presets if x not in EXPORT_PRESETS]
+    if bad:
+        raise ManifestError(f"output.export: unknown preset {bad}; choose from {EXPORT_PRESETS}")
     if not out.loads or any(ld not in LOADS for ld in out.loads):
         raise ManifestError(f"output.loads must be a subset of {LOADS}")
     if not 0.2 <= out.min_s < out.max_s <= 30:
@@ -225,13 +236,15 @@ clips:
 {clips}
 output:
   rpms: auto              # or an explicit list, e.g. [1000, 2000, 3000]
-  step: 500               # spacing used when rpms is auto
-  loads: [on, off]        # on = throttle open (RPM rising), off = throttle closed (RPM falling)
-  loop_seconds: [1.5, 4.0]
+  spacing: linear         # linear (every `step` rpm) | geometric (every `semitones`)
+  step: 500
+  loads: ["on", "off"]    # on = throttle open (RPM rising or held), off = throttle closed (RPM falling)
+  loop_seconds: [2.0, 4.0]
   sample_rate: 48000
   bit_depth: 24
   format: wav
   level: smooth           # smooth | natural | equal
+  # export: [beamng]      # extra packages next to the plain loops: beamng | sfz | source
 
 # derive:                 # fill a microphone position that was not recorded across the RPM range
 #   - position: interior
