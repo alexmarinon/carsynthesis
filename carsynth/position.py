@@ -1,0 +1,75 @@
+"""Move a loop from one microphone position to another with a smooth zero-phase EQ.
+
+The EQ is applied in the FFT domain of the periodic loop, so the result stays seamless and at the same RPM.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+MAX_GAIN_DB = 30.0
+BAND_FRACTION = 3.0
+
+PRESETS = {
+    ("exhaust", "interior"): ((30, 2.0), (60, 4.0), (120, 2.0), (250, -4.0), (500, -9.0), (1000, -15.0),
+                              (2000, -21.0), (4000, -27.0), (8000, -33.0), (16000, -38.0)),
+    ("exterior", "interior"): ((30, 1.0), (60, 3.0), (120, 1.0), (250, -5.0), (500, -10.0), (1000, -16.0),
+                               (2000, -22.0), (4000, -28.0), (8000, -34.0), (16000, -38.0)),
+    ("engine_bay", "interior"): ((30, 0.0), (100, -1.0), (200, -4.0), (500, -9.0), (1000, -14.0), (2000, -20.0),
+                                 (4000, -26.0), (8000, -32.0), (16000, -36.0)),
+    ("intake", "interior"): ((30, 0.0), (100, 0.0), (250, -4.0), (500, -8.0), (1000, -13.0), (2000, -19.0),
+                             (4000, -25.0), (8000, -31.0), (16000, -36.0)),
+}
+
+
+def band_spectrum_db(loop: np.ndarray, sr: int, fmin: float = 25.0) -> tuple:
+    """Power per fractional-octave band of a periodic loop: (centre_hz, level_db)."""
+    spec = np.abs(np.fft.rfft(loop)) ** 2 / len(loop) ** 2
+    f = np.fft.rfftfreq(len(loop), 1.0 / sr)
+    n_bands = int(np.floor(np.log2(0.45 * sr / fmin) * BAND_FRACTION))
+    edges = fmin * 2.0 ** (np.arange(n_bands + 1) / BAND_FRACTION)
+    centres = np.sqrt(edges[:-1] * edges[1:])
+    level = np.full(n_bands, np.nan)
+    for i, (lo, hi) in enumerate(zip(edges[:-1], edges[1:])):
+        m = (f >= lo) & (f < hi)
+        if m.any():
+            level[i] = spec[m].sum()
+    ok = np.isfinite(level) & (level > 0)
+    db = np.interp(np.log(centres), np.log(centres[ok]), 10 * np.log10(level[ok]))
+    return centres, db
+
+
+def transfer_curve(pairs: list, sr: int) -> tuple:
+    """Average target-minus-source band spectrum over (source_loop, target_loop) pairs at matching RPM."""
+    if not pairs:
+        raise ValueError("need at least one (source, target) pair")
+    curves = []
+    for src, dst in pairs:
+        fc, a = band_spectrum_db(np.asarray(src, np.float64), sr)
+        _, b = band_spectrum_db(np.asarray(dst, np.float64), sr)
+        curves.append(b - a)
+    g = np.mean(curves, axis=0)
+    floor = np.max([band_spectrum_db(np.asarray(s, np.float64), sr)[1] for s, _ in pairs], axis=0)
+    weak = floor < floor.max() - 70.0
+    if weak.any() and (~weak).any():
+        g[weak] = np.interp(np.log(fc[weak]), np.log(fc[~weak]), g[~weak])
+    g = np.convolve(np.pad(g, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid")
+    return fc, np.clip(g, -MAX_GAIN_DB, MAX_GAIN_DB)
+
+
+def preset_curve(source: str, target: str) -> tuple:
+    key = (source, target)
+    if key not in PRESETS:
+        raise ValueError(f"no generic preset for {source} -> {target}; record at least one {target} clip and use match_eq")
+    pts = np.array(PRESETS[key], float)
+    return pts[:, 0], pts[:, 1]
+
+
+def apply_curve(loop: np.ndarray, sr: int, freqs: np.ndarray, gain_db: np.ndarray) -> np.ndarray:
+    """Zero-phase circular EQ. Gain is interpolated on log-frequency and held flat beyond the curve ends."""
+    x = np.asarray(loop, np.float64)
+    spec = np.fft.rfft(x)
+    f = np.fft.rfftfreq(len(x), 1.0 / sr)
+    g = np.interp(np.log(np.maximum(f, freqs[0] * 0.5)), np.log(freqs), gain_db)
+    spec *= 10.0 ** (g / 20.0)
+    spec[0] = 0.0
+    return np.fft.irfft(spec, len(x))

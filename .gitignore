@@ -8,3 +8,4 @@ cars/*/out/
 bench/_cache/
 bench/_results/
 *.pyc
+proto/scratch_*/
