@@ -1,0 +1,10 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+cars/*/work/
+cars/*/out/
+bench/_cache/
+bench/_results/
+*.pyc
