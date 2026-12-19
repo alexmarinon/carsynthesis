@@ -86,7 +86,7 @@ def _cue_chunk() -> bytes:
 
 def write_audio(path: Path, audio: np.ndarray, sr: int, bit_depth: int = 24, fmt: str | None = None,
                 loop: bool = False) -> None:
-    """Write WAV/FLAC/OGG. With loop=True a WAV gets 'smpl' and 'cue ' chunks marking the whole file as one loop."""
+    """Write WAV or FLAC. With loop=True a WAV gets 'smpl' and 'cue ' chunks marking the whole file as one loop."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fmt = (fmt or path.suffix.lstrip(".")).lower()
@@ -105,8 +105,6 @@ def write_audio(path: Path, audio: np.ndarray, sr: int, bit_depth: int = 24, fmt
                 f.write(struct.pack("<I", size))
     elif fmt == "flac":
         sf.write(path, a, sr, subtype="PCM_24" if bit_depth >= 24 else "PCM_16", format="FLAC")
-    elif fmt == "ogg":
-        sf.write(path, a, sr, format="OGG", subtype="VORBIS")
     else:
         raise AudioError(f"unsupported output format: {fmt}")
 

@@ -10,7 +10,7 @@ import numpy as np
 from scipy import fft as sfft
 from scipy import ndimage, signal
 
-VERSION = "7"
+VERSION = "9"
 
 SR_A = 12000
 HOP_S = 0.01
@@ -31,6 +31,9 @@ SAL_FLOOR = 0.06              # median salience of the followed period over SAL_
 SAL_FULL = 0.10               # not reported (broadband noise stays under it, engines over it); full confidence
 SAL_SPAN = 25
 SILENCE_DB = -35.0
+FIRED_DB = 6.0                # idle and cold start: the engine runs where the level stays within this of its idle
+FIRED_HOLD_S = 1.0            # level for this long, dips shorter than FIRED_GAP_S aside
+FIRED_GAP_S = 0.3
 VOICE_Z = 2.0
 VOICE_SWITCH = 5.0
 
@@ -179,6 +182,30 @@ def period_salience(chans: list, n: int) -> np.ndarray:
 def quiet_frames(x: np.ndarray, n: int) -> np.ndarray:
     rms = np.sqrt(np.convolve(x.astype(np.float64) ** 2, np.ones(2 * HOP) / (2 * HOP), "same")[::HOP][:n] + 1e-20)
     return rms < 10 ** (SILENCE_DB / 20) * np.percentile(rms, 95)
+
+
+def running_span(x: np.ndarray, rpm: np.ndarray, ref: np.ndarray) -> tuple:
+    """(first, end) frames between which the engine of an idle or cold-start clip runs. A fan, a hum or the starter
+    repeats as steadily as an idling engine does, so they are told apart by level: the engine runs from the first
+    to the last stretch of FIRED_HOLD_S that stays within FIRED_DB of the level of the `ref` frames."""
+    n, hold = len(rpm), int(FIRED_HOLD_S / HOP_S)
+    if ref.sum() < hold:
+        return 0, n
+    rms = np.sqrt(np.convolve(x.astype(np.float64) ** 2, np.ones(2 * HOP) / (2 * HOP), "same")[::HOP][:n] + 1e-20)
+    db = ndimage.median_filter(20 * np.log10(rms), int(FIRED_GAP_S / HOP_S) | 1, mode="reflect")
+    up = db >= np.median(db[ref]) - FIRED_DB
+
+    def first(u):
+        start = 0
+        for i in range(n):
+            if not u[i]:
+                start = i + 1
+            elif i + 1 - start >= hold:
+                return start
+        return None
+
+    a = first(up)
+    return (0, n) if a is None else (a, n - first(up[::-1]))
 
 
 def refine(chans: list, period: np.ndarray, rate: np.ndarray):
@@ -330,14 +357,14 @@ def prior_cost(rpm: np.ndarray, times: np.ndarray, hints: dict) -> float:
         return 0.5 * (d / sigma) ** 2
 
     cost = outside(lo, np.log2(0.75 * idle), 99.0, 0.10) + outside(hi, -99.0, np.log2(1.08 * red), 0.10)
-    if kind == "idle":
+    if kind == "idle" and not (hints.get("rpm_min") or hints.get("rpm_max")):
         cost += outside(med, np.log2(0.85 * idle), np.log2(1.25 * idle), 0.12)
-    elif kind in ("rev", "sweep"):
+    elif kind in ("rev", "sweep") and not hints.get("rpm_min"):
         cost += outside(lo, np.log2(0.8 * idle), np.log2(1.5 * idle), 0.15)
     elif kind == "cold_start":
         tail = np.median(lr[int(0.7 * len(lr)):])
         cost += outside(tail, np.log2(0.85 * idle), np.log2(2.0 * idle), 0.15)
-    elif kind == "limiter":
+    elif kind == "limiter" and not hints.get("rpm_max"):
         cost += outside(hi, np.log2(0.85 * red), np.log2(1.08 * red), 0.12)
     if hints.get("rpm_min"):
         cost += outside(lo, np.log2(float(hints["rpm_min"])) - 0.07, 99.0, 0.04)
@@ -490,36 +517,88 @@ def interpret(segs: list, period: np.ndarray, z: np.ndarray, times: np.ndarray, 
                          "alternatives": [{"extra_cost": round(c, 2), "rpm_factor": round(r, 3)} for c, r in alts[:3]]}
 
 
+ASSUMED = {"rev": "comes down to idle ({idle:.0f} rpm)", "sweep": "comes down to idle ({idle:.0f} rpm)",
+           "limiter": "reaches the redline ({redline:.0f} rpm)"}
+
+
+def _assumes(hints: dict) -> bool:
+    """The clip's kind says where its RPM range lies, and no stated range overrides it."""
+    kind = hints.get("kind")
+    return kind in ASSUMED and not hints.get("rpm_max" if kind == "limiter" else "rpm_min")
+
+
 def _warnings(info: dict, hints: dict) -> list:
     out = []
-    pinned = bool(hints.get("rpm_min") or hints.get("rpm_max") or hints.get("anchors"))
+    pinned = bool(hints.get("rpm_min") or hints.get("rpm_max") or info.get("anchors_used"))
     alts = info.get("alternatives") or []
     if alts and alts[0]["extra_cost"] < AMBIGUOUS_COST and hints.get("kind") != "idle":
         out.append(f"The engine order is ambiguous: the whole track could also be x{alts[0]['rpm_factor']:g} of what "
                    "is shown. Pin it with rpm_hint or anchors.")
-    elif hints.get("kind") in ("hold", "driving") and not pinned:
+    elif hints.get("kind") in ("hold", "driving") and not pinned and info.get("segments"):
         out.append("A steady clip cannot tell engine orders apart by itself; the RPM shown rests on the cylinder "
                    "count alone. Give rpm_hint if you know the RPM.")
     if info.get("label_switches", 0) >= MANY_SWITCHES:
         out.append(f"The dominant engine order changes {info['label_switches']} times in this clip; check that the "
                    "RPM line has no steps in the spectrogram.")
+    if info.get("assumed_factor"):
+        what = ASSUMED[hints["kind"]].format(idle=float(hints["idle_rpm"]), redline=float(hints["redline_rpm"]))
+        out.append(f"The RPM scale of this clip rests on the label '{hints['kind']}': it was read as a clip that {what}. "
+                   f"If it does not, the true RPM is x{info['assumed_factor']:g} of what is shown; give rpm_hint.")
+    if info.get("slow_idle"):
+        out.append("At idle this engine repeats more slowly than the tracker can follow (over 85 ms between firings); "
+                   "idle and low RPM may be tracked at a whole-number ratio. Check the overlay and pin with rpm_hint.")
+    if info.get("invalid_samples"):
+        out.append("The recording contains invalid samples (NaN or infinity); they were treated as silence.")
     return out
+
+
+def _check_hints(hints: dict) -> None:
+    for key in ("idle_rpm", "redline_rpm"):
+        if not (np.isfinite(float(hints[key])) and float(hints[key]) > 0):
+            raise ValueError(f"{key} must be a positive RPM, got {hints[key]!r}")
+    for key in ("rpm_min", "rpm_max"):
+        v = hints.get(key)
+        if v is not None and not (np.isfinite(float(v)) and float(v) > 0):
+            raise ValueError(f"{key} must be a positive RPM, got {v!r}")
+    for a in hints.get("anchors") or []:
+        if len(a) != 2 or not (np.isfinite(float(a[0])) and np.isfinite(float(a[1])) and float(a[1]) > 0):
+            raise ValueError(f"anchor {list(a)!r} must be [time_s, rpm] with a positive RPM")
 
 
 def track(y: np.ndarray, sr: int, hints: dict) -> dict:
     """RPM against time. hints: cylinders, idle_rpm, redline_rpm, kind and optionally cycle_revs, rpm_min, rpm_max,
     anchors [[time_s, rpm], ...]. Returns times, rpm (NaN where the engine is not tracked), confidence, info."""
+    _check_hints(hints)
+    y = np.asarray(y, np.float64)
+    if y.ndim != 1:
+        raise ValueError(f"track() takes mono audio, got an array of shape {y.shape}")
     n_cyl = int(hints.get("cylinders") or 0)
     idle, redline = float(hints["idle_rpm"]), float(hints["redline_rpm"])
     rpm_of_period = 60.0 * float(hints.get("cycle_revs") or 2) * SR_A      # rpm = rpm_of_period / (period * label)
+    anchors = [[float(t), float(r)] for t, r in hints.get("anchors") or []]
+    info = {"segments": 0, "anchors_used": [], "anchors_unused": anchors,
+            "slow_idle": hints.get("kind") in ("idle", "cold_start", "rev", "sweep")
+            and rpm_of_period / (PERIODS[-1] * max(n_cyl, 1)) > 0.9 * idle}
+    if not np.isfinite(y).all():
+        y, info["invalid_samples"] = np.nan_to_num(y, nan=0.0, posinf=0.0, neginf=0.0), True
+    n = 1 + int(len(y) / sr / HOP_S)
+    times = np.arange(n) * HOP_S
+    rpm = np.full(n, np.nan)
+    conf = np.zeros(n)
+
+    def result():
+        info["warnings"] = _warnings(info, hints)
+        return {"times": times, "rpm": rpm, "confidence": conf, "info": info}
+
+    if len(y) < 0.1 * sr:
+        return result()
     chans = front_end(y, sr)
     n = 1 + (len(chans[0]) - 1) // HOP
     times = np.arange(n) * HOP_S
     rpm = np.full(n, np.nan)
     conf = np.zeros(n)
-    info = {"segments": 0, "warnings": []}
     if n < 2 * MIN_SEG or not np.any(chans[0]):
-        return {"times": times, "rpm": rpm, "confidence": conf, "info": info}
+        return result()
     sal = period_salience(chans, n)
     off = quiet_frames(chans[0], n)
     sal[off] = 0.0
@@ -536,7 +615,7 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
 
     segs = split_segments(voiced, flag)
     if not segs:
-        return {"times": times, "rpm": rpm, "confidence": conf, "info": info}
+        return result()
     ratios = {}
     for i in range(len(segs) - 1):
         (a0, b0), (a1, b1) = segs[i], segs[i + 1]
@@ -544,7 +623,14 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
             r = ridge_ratio(sal, path, a1, a0, b1)
             if r is not None:
                 ratios[i] = r
-    seg_labels, info = interpret(segs, period, z, times, hints, ratios, rpm_of_period)
+    seg_labels, found = interpret(segs, period, z, times, hints, ratios, rpm_of_period)
+    info.update(found)
+    if _assumes(hints):
+        free, _ = interpret(segs, period, z, times, {**hints, "kind": ""}, ratios, rpm_of_period)
+        size = np.array([b - a for a, b in segs])
+        order = np.argsort(seg_labels / free)
+        factor = float((seg_labels / free)[order][np.searchsorted(np.cumsum(size[order]), size.sum() / 2.0)])
+        info["assumed_factor"] = round(factor, 3) if abs(np.log(factor)) > 0.01 else 0.0
     strength = ndimage.median_filter(sal[np.arange(n), path], SAL_SPAN, mode="nearest")
     for (a, b), m in zip(segs, seg_labels):
         rpm[a:b] = rpm_of_period / (period[a:b] * m)
@@ -552,5 +638,19 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
                                np.clip((strength[a:b] - SAL_FLOOR) / (SAL_FULL - SAL_FLOOR), 0.0, 1.0))
     faint = strength < SAL_FLOOR
     rpm[faint], conf[faint] = np.nan, 0.0
-    info["warnings"] = _warnings(info, hints)
-    return {"times": times, "rpm": rpm, "confidence": conf, "info": info}
+    kind, ok = hints.get("kind"), np.isfinite(rpm)
+    if kind in ("idle", "cold_start") and ok.any():
+        if kind == "cold_start":
+            settled = float(np.median(rpm[ok][int(0.7 * ok.sum()):]))
+            ref = ok & (rpm > 0.85 * min(idle, settled)) & (rpm < max(2.0 * idle, 1.15 * settled))
+        else:
+            ref = ok & (rpm > 0.7 * idle) & (rpm < 1.45 * idle)
+            ref = ref if ref.sum() >= FIRED_HOLD_S / HOP_S else ok
+        a, b = running_span(chans[0], rpm, ref)
+        rpm[:a], conf[:a] = np.nan, 0.0
+        rpm[b:], conf[b:] = np.nan, 0.0
+    seen = times[np.isfinite(rpm)]
+    used = [bool(len(seen)) and float(np.min(np.abs(seen - t))) < 0.5 for t, _ in anchors]
+    info["anchors_used"] = [a for a, u in zip(anchors, used) if u]
+    info["anchors_unused"] = [a for a, u in zip(anchors, used) if not u]
+    return result()

@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import signal
+from scipy import ndimage, signal
 
 REACH = 0.06                  # |ln(rpm/target)| matching material must reach for the job to be buildable
 STEADY_TOLERANCE = 0.03       # deviation a run may wander within and still be looped as it is
@@ -26,12 +26,14 @@ STEADY_RUN_S = 0.5            # shortest run that may be looped on its own
 STEADY_SLACK = 1.5            # a longer run wins while its unevenness stays within this factor of the best
 STEADY_RATE = 0.08            # |d ln(rpm)/dt| per second below which the engine counts as held
 SLOPE_SPAN_S = 0.05
+SMOOTH_SPAN_S = 0.3           # span over which the frame jitter of an RPM track averages out
+STEADY_KINDS = ("idle", "hold")   # clips that sit at an RPM: what their track does within SMOOTH_SPAN_S is jitter
 GRAIN_TOLERANCE = 0.02        # deviation up to which a grain is as good as any other
 GRAIN_REACH = 0.24            # deviation beyond which material is never used
 FIT_TOLERANCE = 0.06          # deviation range over which the RPM sensitivity of the waveform is fitted
 FIT_SAMPLES = 8               # the sensitivity keeps harmonics with at least this many samples per period
 MIN_FIT_CYCLES = 6
-MIN_ROTATION = 8              # grains per slot to rotate through, even beyond GRAIN_TOLERANCE
+MIN_ROTATION = 8              # grains per slot to rotate through; short of that, GRAIN_TOLERANCE counts from the best
 DIRECTION_PENALTY = 0.08      # deviation equivalent of using material of the other load direction
 LEVEL_CYCLES = 3              # cycles over which a grain's level is measured
 LEVEL_PENALTY = 0.005         # deviation equivalent of each dB between a grain and the source level
@@ -44,6 +46,7 @@ ALIGN_CYCLES = 6
 MAX_SLIP = 0.04               # largest phase drift per cycle followed; below half a firing interval of a V12
 SLIP_MEMORY = 0.5             # weight of the newest cycle in the running cycle average
 FOLLOW_PASSES = 2             # the second pass measures cycles the first has already straightened
+FOLLOW_BLOCK = 1 << 18        # samples of a long run read at a time; bounds the memory, not the result
 MAX_GAIN_DB = 9.0
 OVERSAMPLE = 8
 FIR_TAPS_PER_PHASE = 16
@@ -56,21 +59,19 @@ class _Track:
         self.y = np.asarray(clip["y"], np.float64)
         self.sr = int(clip["sr"])
         self.id = clip.get("id")
-        times, rpm = np.asarray(clip["times"], float), np.asarray(clip["rpm"], float)
-        known = np.isfinite(rpm) & (rpm > 0)
-        self.grid = np.arange(0.0, len(self.y) / self.sr, GRID_S)
-        self.valid = self.matches = np.zeros(len(self.grid), bool)
+        self.grid, rpm_g, self.valid = _on_grid(clip["times"], clip["rpm"], len(self.y) / self.sr)
+        self.matches = self.valid
         self.phase = np.arange(len(self.grid), dtype=float)
         self.dev = np.full(len(self.grid), np.inf)
         self._energy = None
-        if known.sum() >= 2:
-            rpm_g = np.interp(self.grid, times[known], rpm[known])
-            self.valid = np.interp(self.grid, times, known.astype(float), left=0.0, right=0.0) > 0.999
+        if rpm_g is not None:
             self.phase = np.concatenate([[0.0], np.cumsum(rpm_g[1:] + rpm_g[:-1]) * (GRID_S / (120.0 * cycle_revs))])
             self.dev = np.log(rpm_g / target_rpm)
+            self.matches = self.valid & _direction_mask(self.dev, load, clip.get("kind"))
             for _ in range(FOLLOW_PASSES):
                 self._follow_signal(int(round(60.0 * cycle_revs / target_rpm * self.sr)))
-            self.matches = self.valid & _direction_mask(self.dev, load)
+            if clip.get("kind") not in STEADY_KINDS:
+                self.matches = self.valid & _direction_mask(self.dev, load, clip.get("kind"))
 
     def _follow_signal(self, per_cycle: int) -> None:
         """Correct the crank phase against the signal wherever the clip is within reach of the target.
@@ -81,24 +82,32 @@ class _Track:
         """
         orders = np.arange(per_cycle // 2 + 1)
         search = np.arange(-int(MAX_SLIP * per_cycle), int(MAX_SLIP * per_cycle) + 1)
+        block = max(FOLLOW_BLOCK // per_cycle, 1) * per_cycle
         for r0, r1 in _runs(self.valid & (np.abs(self.dev) <= GRAIN_REACH)):
             start, n = self.phase[r0], int(self.phase[r1 - 1] - self.phase[r0])
             if n < 2:
                 continue
-            rows = self.read(start + np.arange(n * per_cycle) / per_cycle).reshape(n, per_cycle)
-            spectra = np.fft.rfft(rows, axis=1)
-            average, lags = spectra[0], [0.0]
-            for spectrum in spectra[1:]:
-                xc = np.fft.irfft(spectrum * np.conj(average), per_cycle)
-                j = int(round(lags[-1] * per_cycle)) + search
-                j = int(j[np.argmax(xc[j % per_cycle])])
-                y0, y1, y2 = xc[(j - 1) % per_cycle], xc[j % per_cycle], xc[(j + 1) % per_cycle]
-                if y1 <= 0.0:
-                    lags.append(lags[-1])
-                    continue
-                lags.append((j + float(np.clip(0.5 * (y0 - y2) / (y0 - 2 * y1 + y2 - 1e-30), -0.5, 0.5))) / per_cycle)
-                aligned = spectrum * np.exp(2j * np.pi * orders * lags[-1])
-                average = (1 - SLIP_MEMORY) * average + SLIP_MEMORY * aligned
+            cuts = [*range(0, n * per_cycle, block), n * per_cycle]
+            stride = max(self.stride(start + np.arange(i0, min(i1 + 1, cuts[-1])) / per_cycle)
+                         for i0, i1 in zip(cuts, cuts[1:]))
+            average, lags = None, []
+            for i0, i1 in zip(cuts, cuts[1:]):
+                rows = self.read(start + np.arange(i0, i1) / per_cycle, stride).reshape(-1, per_cycle)
+                for spectrum in np.fft.rfft(rows, axis=1):
+                    if average is None:
+                        average, lags = spectrum, [0.0]
+                        continue
+                    xc = np.fft.irfft(spectrum * np.conj(average), per_cycle)
+                    j = int(round(lags[-1] * per_cycle)) + search
+                    j = int(j[np.argmax(xc[j % per_cycle])])
+                    y0, y1, y2 = xc[(j - 1) % per_cycle], xc[j % per_cycle], xc[(j + 1) % per_cycle]
+                    if y1 <= 0.0:
+                        lags.append(lags[-1])
+                        continue
+                    peak = float(np.clip(0.5 * (y0 - y2) / (y0 - 2 * y1 + y2 - 1e-30), -0.5, 0.5))
+                    lags.append((j + peak) / per_cycle)
+                    aligned = spectrum * np.exp(2j * np.pi * orders * lags[-1])
+                    average = (1 - SLIP_MEMORY) * average + SLIP_MEMORY * aligned
             shift = np.interp(self.phase[r0:r1], start + 0.5 + np.arange(n), lags)
             self.dev[r0:r1] += np.log1p(-np.gradient(shift, self.phase[r0:r1]))
             self.phase[r0:r1] -= shift
@@ -116,8 +125,13 @@ class _Track:
         i0, i1 = (int(round(float(self.time_at(p)) * self.sr)) for p in (phase0, phase1))
         return float(np.sqrt((self._energy[i1] - self._energy[i0]) / max(i1 - i0, 1)))
 
-    def read(self, phase: np.ndarray) -> np.ndarray:
-        """Band-limited samples of the clip at the given crank phases (cycles)."""
+    def stride(self, phase: np.ndarray) -> float:
+        """Largest step, in clip samples, between successive crank phases."""
+        pos = self.time_at(phase) * self.sr
+        return float(np.max(np.diff(pos))) if len(pos) > 1 else 1.0
+
+    def read(self, phase: np.ndarray, stride: float | None = None) -> np.ndarray:
+        """Band-limited samples of the clip at the given crank phases (cycles), which may be part of a longer read."""
         pos = self.time_at(phase) * self.sr
         pad = FIR_TAPS_PER_PHASE + 2
         lo = int(np.floor(pos.min())) - pad
@@ -125,11 +139,36 @@ class _Track:
         excerpt = np.zeros(hi - lo)
         s0, s1 = max(lo, 0), min(hi, len(self.y))
         excerpt[s0 - lo:s1 - lo] = self.y[s0:s1]
-        ratio = float(np.max(np.diff(pos))) if len(pos) > 1 else 1.0
+        ratio = self.stride(phase) if stride is None else stride
         fir = signal.firwin(2 * FIR_TAPS_PER_PHASE * OVERSAMPLE + 1, min(1.0, 1.0 / ratio) / OVERSAMPLE,
                             window=("kaiser", 10.0))
         dense = signal.resample_poly(excerpt, OVERSAMPLE, 1, window=fir)
         return _lagrange4(dense, (pos - lo) * OVERSAMPLE)
+
+
+def _on_grid(times, rpm, duration: float) -> tuple:
+    """(grid times, RPM on the grid or None when the track is empty, grid points between two known frames)."""
+    times, rpm = np.asarray(times, float), np.asarray(rpm, float)
+    known = np.isfinite(rpm) & (rpm > 0)
+    grid = np.arange(0.0, duration, GRID_S)
+    if known.sum() < 2:
+        return grid, None, np.zeros(len(grid), bool)
+    valid = np.interp(grid, times, known.astype(float), left=0.0, right=0.0) > 0.999
+    return grid, np.interp(grid, times[known], rpm[known]), valid
+
+
+def load_matches(times, rpm, load: str, kind: str | None = None, duration: float | None = None) -> np.ndarray:
+    """Per frame of an RPM track: whether the builder takes it as material for `load`, as far as the track tells.
+
+    Outside STEADY_KINDS the builder reads the trend again off the deviation it has corrected against the
+    signal, so there it can differ from this by the frames the signal does not bear out.
+    """
+    times, rpm = np.asarray(times, float), np.asarray(rpm, float)
+    grid, rpm_g, valid = _on_grid(times, rpm, float(times[-1]) + GRID_S if duration is None else duration)
+    if rpm_g is None or not len(grid):
+        return np.zeros(len(rpm), bool)
+    on_grid = valid & _direction_mask(np.log(rpm_g), load, kind)
+    return np.isfinite(rpm) & (rpm > 0) & on_grid[np.clip(np.rint(times / GRID_S).astype(int), 0, len(grid) - 1)]
 
 
 def _lagrange4(x: np.ndarray, pos: np.ndarray) -> np.ndarray:
@@ -139,17 +178,32 @@ def _lagrange4(x: np.ndarray, pos: np.ndarray) -> np.ndarray:
             - (f + 1) * f * (f - 2) / 2 * x[i + 1] + (f + 1) * f * (f - 1) / 6 * x[i + 2])
 
 
-def _direction_mask(dev: np.ndarray, load: str) -> np.ndarray:
-    """Grid points whose RPM trend suits the load: rising or held for "on", clearly falling for "off"."""
+def _slopes(x: np.ndarray, span_s: float) -> np.ndarray:
+    """Rate of change into and out of every grid point over a span."""
+    span = int(round(span_s / GRID_S))
+    padded = np.pad(x, span, mode="edge")
+    return np.array([x - padded[:-2 * span], padded[2 * span:] - x]) / span_s
+
+
+def _direction_mask(dev: np.ndarray, load: str, kind: str | None) -> np.ndarray:
+    """Grid points whose RPM trend suits the load: rising or held for "on", clearly falling for "off".
+
+    The trend is the rate into and out of a point over SLOPE_SPAN_S, which places the turning points of
+    a blip; a point where the two disagree is neither. An idle or hold clip (STEADY_KINDS) is steady by
+    its label, and the jitter of its track is larger than what the engine does in that time. There a
+    point takes the trend of the longest span, halving from SMOOTH_SPAN_S, over which a running median
+    of the track goes the same way into and out of it; it is held wherever that trend is not a fall,
+    and falls only where the longest span says so.
+    """
     if load not in ("on", "off"):
         return np.ones(len(dev), bool)
-    span = int(round(SLOPE_SPAN_S / GRID_S))
-    padded = np.pad(dev, span, mode="edge")
-    back = (dev - padded[:-2 * span]) / SLOPE_SPAN_S
-    fwd = (padded[2 * span:] - dev) / SLOPE_SPAN_S
-    if load == "on":
-        return np.minimum(back, fwd) > -STEADY_RATE
-    return np.maximum(back, fwd) < -STEADY_RATE
+    rate = _slopes(dev, SLOPE_SPAN_S)
+    if kind not in STEADY_KINDS:
+        return rate.min(axis=0) > -STEADY_RATE if load == "on" else rate.max(axis=0) < -STEADY_RATE
+    for span in (SMOOTH_SPAN_S / 2 ** k for k in range(int(np.log2(SMOOTH_SPAN_S / SLOPE_SPAN_S)), -1, -1)):
+        slow = _slopes(ndimage.median_filter(dev, 2 * int(round(0.5 * span / GRID_S)) + 1, mode="nearest"), span)
+        rate = np.where((slow.min(axis=0) > -STEADY_RATE) | (slow.max(axis=0) < -STEADY_RATE), slow, rate)
+    return slow.max(axis=0) < -STEADY_RATE if load == "off" else rate.max(axis=0) >= -STEADY_RATE
 
 
 @dataclass
@@ -370,6 +424,7 @@ def _slot_grains(passes: list[_Window], slots: int, cut: float, level: float):
 
     A grain costs its largest RPM deviation, plus penalties for the wrong load direction and for a
     level away from the source level; it is played at the gain that brings its neighbourhood to that level.
+    Where fewer than MIN_ROTATION grains cost less than GRAIN_TOLERANCE, all within that of the cheapest are kept.
     """
     chosen, costs = [], []
     for s in range(slots):
@@ -388,7 +443,10 @@ def _slot_grains(passes: list[_Window], slots: int, cut: float, level: float):
         if not found:
             return None, np.inf
         found.sort(key=lambda g: g[0])
-        found = found[:max(MIN_ROTATION, sum(g[0] <= GRAIN_TOLERANCE for g in found))]
+        good = sum(g[0] <= GRAIN_TOLERANCE for g in found)
+        if good < MIN_ROTATION:
+            good = max(MIN_ROTATION, sum(g[0] <= found[0][0] + GRAIN_TOLERANCE for g in found))
+        found = found[:good]
         chosen.append(sorted(found, key=lambda g: g[1]))
         costs.append(np.mean([g[0] for g in found]))
     return chosen, float(np.mean(costs))
@@ -425,7 +483,9 @@ def _sensitivity(passes: list[_Window], per_cycle: int, level: float) -> np.ndar
 
     Harmonics ride up and down the fixed resonances as RPM moves, so cycles recorded slightly off the
     target differ from the target cycle in a systematic way. Regressing all matching cycles near the
-    target on their momentary deviation isolates that part; `_render` subtracts it.
+    target on their momentary deviation isolates that part; `_render` subtracts it. The spread of the
+    deviations is taken about the target, not about their mean, which shrinks the slope to nothing
+    where all the material lies to one side of the target and cannot tell it.
     """
     grid = np.arange(per_cycle) / per_cycle
     rows, devs = [], []
@@ -449,7 +509,7 @@ def _sensitivity(passes: list[_Window], per_cycle: int, level: float) -> np.ndar
     n = np.maximum(use.sum(axis=0), 1)
     dx = np.where(use, x - x.sum(axis=0) / n, 0.0)
     dz = np.where(use, z - (z * use).sum(axis=0) / n, 0.0)
-    sxx = (dx * dx).sum(axis=0)
+    sxx = (x * x).sum(axis=0)
     slope = np.where((n >= MIN_FIT_CYCLES) & (sxx > 0), (dx * dz).sum(axis=0) / np.maximum(sxx, 1e-30), 0.0)
     spectrum = np.fft.rfft(slope)
     spectrum[per_cycle // FIT_SAMPLES + 1:] = 0.0
@@ -488,6 +548,17 @@ def _render(chain: list[_Segment], n_cycles: int, length: int, sr: int, sensitiv
     return out
 
 
+def _distinct(spans: list) -> float:
+    """Cycles covered by (track, from, to) stretches of crank phase; what is played more than once counts once."""
+    total, last, end = 0.0, None, 0.0
+    for track, a, b in sorted(spans):
+        if track != last:
+            last, end = track, a
+        total += max(b - max(a, end), 0.0)
+        end = max(end, b)
+    return total
+
+
 def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg: dict) -> dict | None:
     """Seamless loop of whole engine cycles at `target_rpm`, or None when no material is within reach."""
     if not clips:
@@ -522,9 +593,12 @@ def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg
     audio = _render(chain, n_cycles, int(round(n_cycles * per_cycle)), sr, sensitivity)
     audio *= level / (np.sqrt(np.mean(audio ** 2)) + 1e-12)
     ends = [s.win.track.dev_at(np.array([s.v0, s.v1]) + s.win.offset) for s in chain]
-    used = {(id(s.win), round(s.v0, 3), round(s.v1, 3)): s.length for s in chain}
+    order = {id(t): i for i, t in enumerate(tracks)}
+    used = _distinct([(order[id(s.win.track)], s.v0 + s.win.offset, s.v1 + s.win.offset) for s in chain])
+    other = sum(s.length for s in chain if not s.win.matches) / sum(s.length for s in chain)
     meta.update(segments=len(chain), windows=len({id(s.win) for s in chain}),
-                source_seconds=float(sum(used.values()) * per_cycle / sr),
+                source_seconds=float(used * per_cycle / sr),
+                distinct_cycles=int(round(used)), other_direction=float(other),
                 max_shift=float(np.expm1(np.max(np.abs(ends)))),
                 sources=sorted({str(s.win.track.id) for s in chain if s.win.track.id is not None}))
     return {"audio": audio.astype(np.float32), "sr": sr, "n_cycles": n_cycles, "meta": meta}

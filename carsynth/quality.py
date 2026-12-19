@@ -8,6 +8,8 @@ SEAM_WARN, SEAM_FAIL = 1.8, 3.5
 RPM_WARN_PCT, RPM_FAIL_PCT = 0.25, 0.8
 THIN_SOURCE_S = 0.35
 SHIFT_WARN = 0.10
+MIN_DISTINCT_CYCLES = 8
+OTHER_DIRECTION_WARN = 0.5
 
 
 def seam_metrics(loop: np.ndarray, sr: int) -> dict:
@@ -73,7 +75,8 @@ def measure(loop: np.ndarray, sr: int, target_rpm: float, n_cycles: int, cycle_r
 
 
 def grade(metrics: dict, source_seconds: float | None, max_shift: float | None, derived: bool = False,
-          mean_conf: float | None = None, unchecked: list | None = None) -> tuple:
+          mean_conf: float | None = None, unchecked: list | None = None, other_direction: float | None = None,
+          distinct_cycles: int | None = None) -> tuple:
     """('A'|'B'|'C', reasons). A = ship, B = listen first, C = do not use as is."""
     reasons, level = [], 0
 
@@ -99,6 +102,10 @@ def grade(metrics: dict, source_seconds: float | None, max_shift: float | None, 
         flag(1, f"only {source_seconds:.2f} s of recording near this RPM")
     if max_shift is not None and max_shift > SHIFT_WARN:
         flag(1, f"source pitched by up to {100 * max_shift:.0f} %")
+    if distinct_cycles is not None and distinct_cycles < MIN_DISTINCT_CYCLES:
+        flag(1, f"repeats only {distinct_cycles} different engine cycle{'s' if distinct_cycles != 1 else ''}")
+    if other_direction is not None and other_direction >= OTHER_DIRECTION_WARN:
+        flag(1, f"{100 * other_direction:.0f} % of it comes from material of the other throttle state")
     if mean_conf is not None and mean_conf < 0.5:
         flag(1, f"RPM tracking confidence {mean_conf:.2f} in the source")
     if unchecked:

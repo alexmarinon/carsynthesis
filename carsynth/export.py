@@ -33,11 +33,12 @@ def _bank(loops: list, position: str, load: str) -> list:
 def export_beamng(man, loops: list, out_dir: Path, sr: int) -> list:
     """art/sound/engine/<name>_<layer>/<rpm>[_P].wav + art/sound/blends/<name>_<layer>.sfxBlend2D.json."""
     written = []
-    layers = {"engine_bay": "eng", "intake": "eng", "exhaust": "exh", "exterior": "exh"}
-    for position in dict.fromkeys(lp.position for lp in loops):
-        if position not in layers:
-            continue
-        name = f"{man.slug}_{layers[position]}"
+    have = set(lp.position for lp in loops)
+    layers = {"eng": [p for p in ("engine_bay", "intake") if p in have], "exh": [p for p in ("exhaust", "exterior") if p in have]}
+    for layer, (position, *rest) in ((k, v) for k, v in layers.items() if v):
+        if rest:
+            print(f"  beamng: layer '{layer}' is {position}; {', '.join(rest)} is left out (one position per layer)", flush=True)
+        name = f"{man.slug}_{layer}"
         banks = []
         for load, suffix in (("off", ""), ("on", "_P")):
             entries = []

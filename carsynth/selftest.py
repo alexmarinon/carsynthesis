@@ -13,6 +13,8 @@ from . import audio_io, manifest, pipeline
 from .testing import synth_engine as se
 
 ENGINE = "i4"
+HOLD_LEVELS = (0.25, 0.45, 0.7)
+EXTRA = {"engine_bay_holds": "    rpm_hint: {min: 700, max: 6000}\n"}
 CLIPS = (
     ("exhaust_idle", "idle", "exhaust", 1, {}),
     ("exhaust_revs", "rev", "exhaust", 1, {}),
@@ -20,6 +22,7 @@ CLIPS = (
     ("engine_bay_idle", "idle", "engine_bay", 2, {}),
     ("engine_bay_revs", "rev", "engine_bay", 2, {}),
     ("engine_bay_sweep", "sweep", "engine_bay", 2, {}),
+    ("engine_bay_holds", "hold", "engine_bay", 4, {"levels": HOLD_LEVELS}),
     ("interior_idle", "idle", "interior", 3, {}),
 )
 YAML = """\
@@ -54,7 +57,7 @@ def make_car(car_dir: Path) -> dict:
                         str(raw / f"{name}.mp3")], check=True)
         wav.unlink()
         truth[name] = (r.rpm, r.state)
-        lines.append(f"  - file: raw/{name}.mp3\n    position: {pos}\n    kind: {kind}\n")
+        lines.append(f"  - file: raw/{name}.mp3\n    position: {pos}\n    kind: {kind}\n{EXTRA.get(name, '')}")
     (car_dir / "car.yaml").write_text(YAML.format(clips="".join(lines)))
     return truth
 
@@ -108,6 +111,15 @@ def run(work_dir: Path | None = None, keep: bool = False) -> int:
         ref = se.render_steady(ENGINE, lp.rpm, 0.75, "exhaust", dur=5.0, wander=0.0).audio[se.SR // 2:].astype(float)
         worst_timbre = max(worst_timbre, _timbre_db(np.tile(lp.audio, int(np.ceil(len(ref) / len(lp.audio))))[: len(ref)], ref))
     check(worst_timbre < 4.0, f"exhaust on-throttle loops within {worst_timbre:.2f} dB of the true steady-state spectrum")
+    for k, level in enumerate(HOLD_LEVELS):
+        held = float(np.median(truth["engine_bay_holds"][0][int((3.0 + 3.5 * k) * se.SR):int((5.0 + 3.5 * k) * se.SR)]))
+        lp = next((lp for lp in recorded if lp.position == "engine_bay" and lp.load == "on" and abs(lp.rpm / held - 1) < 0.01), None)
+        if lp is None or "engine_bay_holds" not in lp.sources:
+            check(False, f"loop at the held {held:.0f} rpm built from the hold recording")
+            continue
+        ref = se.render_steady(ENGINE, lp.rpm, 0.06 + 0.35 * level, "engine_bay", dur=5.0, wander=0.0).audio[se.SR // 2:].astype(float)
+        d = _timbre_db(np.tile(lp.audio, int(np.ceil(len(ref) / len(lp.audio))))[: len(ref)], ref)
+        check(d < 4.0 and lp.grade == "A", f"hold at {held:.0f} rpm: loop at {lp.rpm:.0f} rpm, grade {lp.grade}, {d:.2f} dB from the true spectrum")
     out = res["out_dir"]
     first = out / "loops" / recorded[0].file
     span = audio_io.read_smpl_loop(first)

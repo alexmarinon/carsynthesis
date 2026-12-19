@@ -13,14 +13,14 @@ import json
 import shutil
 import subprocess
 
-import numpy as np
-import soundfile as sf
-
 import loop_metrics as lm
+import numpy as np
 import real_fixture as rf
+import soundfile as sf
+from common import CACHE
+
 from carsynth import manifest, pipeline
 from carsynth.selftest import tracking_error
-from common import CACHE
 
 
 def write_mp3(path, y):
@@ -108,7 +108,10 @@ def main():
                "graded_a_over_6db": int(sum(r["grade"] == "A" and r["timbre_rms_db"] > 6 for r in rows)),
                "mean_timbre_rms_db": float(np.mean([r["timbre_rms_db"] for r in rows])) if rows else None,
                "worst_timbre_rms_db": float(np.max([r["timbre_rms_db"] for r in rows])) if rows else None,
-               "worst_seam": float(np.max([r["seam"] for r in rows])) if rows else None, "report": str(res["report"])}
+               "worst_seam": float(np.max([r["seam"] for r in rows])) if rows else None,
+               "timbre_by_grade": {g: {"n": len(v), "mean_db": round(float(np.mean(v)), 2), "worst_db": round(float(np.max(v)), 2)}
+                                   for g in "ABC" for v in [[r["timbre_rms_db"] for r in rows if r["grade"] == g]] if v},
+               "notes": res["notes"], "report": str(res["report"])}
     print("\nSUMMARY", json.dumps(summary, indent=1))
 
 

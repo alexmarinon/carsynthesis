@@ -42,3 +42,14 @@ def test_unchecked_flagged_source_downgrades(good_loop):
     g, reasons = quality.grade(m, 2.0, 0.02, unchecked=["revs.mp3"])
     assert g == "B" and any("revs.mp3" in r for r in reasons)
     assert quality.grade(m, 2.0, 0.02, unchecked=[]) == ("A", [])
+
+
+def test_few_distinct_cycles_and_other_direction_downgrade(good_loop):
+    loop, n_cycles = good_loop
+    m = quality.measure(loop * 0.3, SR, 3000.0, n_cycles)
+    g, reasons = quality.grade(m, 2.0, 0.02, distinct_cycles=3)
+    assert g == "B" and any("3 different engine cycles" in r for r in reasons)
+    assert quality.grade(m, 2.0, 0.02, other_direction=0.5)[0] == "B"
+    g, reasons = quality.grade(m, 2.0, 0.02, other_direction=0.8)
+    assert g == "B" and any("other throttle state" in r for r in reasons)
+    assert quality.grade(m, 2.0, 0.02, distinct_cycles=40, other_direction=0.2) == ("A", [])

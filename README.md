@@ -13,7 +13,8 @@ The method is fixed: the same recordings and the same `car.yaml` give the same l
 
 1. Open a Claude Code session on this repository.
 2. Upload the recordings and say, for each one, **where the microphone was** and **what the engine was
-   doing**. Add anything you know about RPM ("held at 3000", "idles at 900").
+   doing**. Add anything you know about RPM ("held at 3000", "idles at 900", "revved to about 6000",
+   "limiter cuts at 6800").
 3. Name the car, or give the engine layout, idle and redline.
 
 Claude follows the runbook in `CLAUDE.md`: it files the recordings under `cars/<slug>/raw/`, writes
@@ -60,7 +61,8 @@ on the way up.
 Repeat for each microphone position (`exhaust`, `engine_bay`, `interior`, `intake`, `exterior`). A
 position recorded only at idle can be filled across the range from another position (`derive:`), at
 lower quality. Keep talking, wind and other cars out of the recordings, or say where they are so they
-can be trimmed.
+can be trimmed. A steady hum in the background (a fan, mains hum, another engine) is the worst
+neighbour: it repeats just as an engine does.
 
 ## `car.yaml`
 
@@ -87,8 +89,8 @@ clips:
   - file: raw/bay_revs.mp3
     position: engine_bay
     kind: rev
-    trim: [2.0, 21.5]                     # seconds to keep
-    anchors: [[4.2, 3000]]                # known RPM at a known time
+    trim: [2.0, 21.5]                     # seconds of the file to keep
+    anchors: [[4.2, 3000]]                # known RPM at a known time of the file
     checked: true                         # the RPM overlay of this clip was compared with its spectrogram
   - file: raw/interior_idle.mp3
     position: interior
@@ -103,14 +105,14 @@ output:
   loop_seconds: [2.0, 4.0]
   sample_rate: 48000
   bit_depth: 24
-  format: wav           # wav | flac | ogg
+  format: wav           # wav | flac
   level: smooth         # smooth | natural | equal
   export: [beamng]      # optional: beamng | sfz | source
 
 derive:
   - position: interior
     from: exhaust
-    method: match_eq    # match_eq needs one interior clip; preset needs none
+    method: match_eq    # match_eq needs one interior clip; preset (to interior only) needs none
 ```
 
 Everything about a car that changes the result lives in this file, so a build can always be repeated.
@@ -124,17 +126,22 @@ cars/<slug>/out/
   loops.json            exact RPM, cycles, grade, gain and sources of every loop
   report.html
   export/<preset>/...   only when output.export is set
-  <slug>_loops.zip      with --zip
+  <slug>_loops.zip      with --zip: loops, start samples, exports, loops.json and the report
 ```
 
-- Every loop holds a whole number of engine cycles at exactly its nominal RPM, loops from the last
-  sample to the first, and carries a `smpl` loop chunk and cue markers.
+`<slug>` is `car.slug` in `car.yaml`.
+
+- Every loop holds a whole number of engine cycles at exactly its nominal RPM and loops from the last
+  sample to the first. WAV loops also carry a `smpl` loop chunk and cue markers.
 - All loops of a position start at the same point of the engine cycle, so neighbouring loops crossfade
   in a game engine without phasing.
-- `on` loops come from material where RPM was rising or held, `off` loops from falling RPM.
+- `on` loops come from material where RPM was rising or held, `off` loops from falling RPM. Where one
+  of the two is short near an RPM the builder fills in from the other and says how much.
+- With `rpms: auto`, loops sit on the `step` grid and at every RPM a `hold` recording sits at.
 - Grades: **A** ship, **B** listen first, **C** do not ship. Each grade lists its reasons (seam, pitch,
-  too little recording near that RPM, source pitched too far, low tracking confidence, derived, or drawn
-  from a recording whose RPM track was flagged and has not been marked `checked`).
+  too little recording near that RPM, source pitched too far, too few different engine cycles, mostly
+  material of the other throttle state, low tracking confidence, derived, or drawn from a recording
+  whose RPM track was flagged and has not been marked `checked`).
 
 ## How it works
 

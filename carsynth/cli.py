@@ -7,8 +7,6 @@ import sys
 import zipfile
 from pathlib import Path
 
-import numpy as np
-
 from . import audio_io, manifest
 
 
@@ -46,9 +44,10 @@ def cmd_check(a) -> int:
 def _zip(out_dir: Path, slug: str) -> Path:
     path = out_dir / f"{slug}_loops.zip"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in sorted((out_dir / "loops").rglob("*")):
-            if p.is_file():
-                z.write(p, p.relative_to(out_dir))
+        for folder in ("loops", "oneshots", "export"):
+            for p in sorted((out_dir / folder).rglob("*")):
+                if p.is_file():
+                    z.write(p, p.relative_to(out_dir))
         for name in ("loops.json", "report.html"):
             if (out_dir / name).exists():
                 z.write(out_dir / name, name)
