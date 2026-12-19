@@ -134,7 +134,8 @@ def track_clip(man: Manifest, clip: Clip, use_cache: bool = True) -> Tracked:
         info = res.get("info", {})
         notes = list(info.get("warnings", []))
         for t, r in info.get("anchors_unused", []):
-            notes.append(f"The anchor [{t + clip.start:g}, {r:g}] was not used: the engine is not tracked within 0.5 s of "
+            notes.append(f"The anchor [{t + clip.start:g}, {r:g}] was not used: the engine is not tracked within "
+                         f"{rpm_tracker.ANCHOR_REACH_S:g} s of "
                          f"{t + clip.start:g} s. Anchor times count from the start of the file.")
         for t, r, got in info.get("anchors_missed", []):
             notes.append(f"The track passes {got:.0f} rpm at the anchor [{t + clip.start:g}, {r:g}] ({100 * (got / r - 1):+.0f} %). "

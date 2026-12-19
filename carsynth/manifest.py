@@ -185,7 +185,7 @@ def guess_labels(text: str) -> tuple:
     t, aside = re.subn(rf"\b({SET_ASIDE})\b", " ", name)
     positions, t = _named(t, POSITION_WORDS)
     kinds, t = _named(t, KIND_WORDS)
-    if "hold" in kinds and "rev" in kinds and re.search(rf"\b({HELD_REVS})\b", name) and len(re.findall(r"\brev", name)) == 1:
+    if "hold" in kinds and "rev" in kinds and re.search(rf"\b({HELD_REVS})\b", name) and len(re.findall(rf"\b({KIND_WORDS['rev']})\b", name)) == 1:
         kinds.remove("rev")            # 'steady revs', 'revs held at 3000': the revs are what is held
     weak_positions, t = _named(t, WEAK_POSITION_WORDS)
     weak_kinds, t = _named(t, WEAK_KIND_WORDS)

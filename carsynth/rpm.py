@@ -10,7 +10,7 @@ import numpy as np
 from scipy import fft as sfft
 from scipy import ndimage, signal
 
-VERSION = "10"
+VERSION = "11"
 
 SR_A = 12000
 HOP_S = 0.01
@@ -67,9 +67,12 @@ AMBIGUOUS_COST = 1.0
 MANY_SWITCHES = 4
 RARE_ORDER = 0.1              # label_prior at or below which an order that is no harmonic of the firing rate is
                               # one the engine rarely produces
+IDLE_PULL = 0.5               # idle: cost per octave between the reading and the stated idle. Small against the cost
+                              # of leaving the idle band or of a rarer order; it decides between readings they rate alike
 IDLE_SPAN = (0.5, 2.5)        # an engine at idle, cold or fast idle included, runs within these multiples of its
                               # warm idle; a reading outside them is not an idle whatever the tracker prefers
-ANCHOR_REACH_S = 0.2          # a track answers an anchor with its nearest value within this time of it,
+ANCHOR_REACH_S = 0.2          # an anchor counts where the engine is tracked within this time of it; the track answers
+                              # it with its nearest value there,
 ANCHOR_MISS = 0.08            # and misses it when that is further off than this many octaves
 FIRE_SPIKE_S = 0.1            # cold start: tracked frames this soon after the fire that end in a step of over
 FIRE_STEP = 0.25              # this much in ln(rpm) are the run-up, read at a wrong order, and are dropped
@@ -367,7 +370,7 @@ def prior_cost(rpm: np.ndarray, times: np.ndarray, hints: dict) -> float:
 
     cost = outside(lo, np.log2(0.75 * idle), 99.0, 0.10) + outside(hi, -99.0, np.log2(1.08 * red), 0.10)
     if kind == "idle" and not (hints.get("rpm_min") or hints.get("rpm_max")):
-        cost += outside(med, np.log2(0.85 * idle), np.log2(1.25 * idle), 0.12)
+        cost += outside(med, np.log2(0.85 * idle), np.log2(1.25 * idle), 0.12) + IDLE_PULL * abs(med - np.log2(idle))
     elif kind in ("rev", "sweep") and not hints.get("rpm_min"):
         cost += outside(lo, np.log2(0.8 * idle), np.log2(1.5 * idle), 0.15)
     elif kind == "cold_start":
@@ -381,7 +384,7 @@ def prior_cost(rpm: np.ndarray, times: np.ndarray, hints: dict) -> float:
         cost += outside(hi, -99.0, np.log2(float(hints["rpm_max"])) + 0.07, 0.04)
     for t_a, r_a in hints.get("anchors") or []:
         i = int(np.argmin(np.abs(times - float(t_a))))
-        if abs(times[i] - float(t_a)) < 0.5:
+        if abs(times[i] - float(t_a)) <= ANCHOR_REACH_S:
             cost += 0.5 * ((lr[i] - np.log2(float(r_a))) / 0.08) ** 2
     return float(cost)
 
@@ -542,7 +545,12 @@ def _warnings(info: dict, hints: dict) -> list:
     out = []
     pinned = bool(hints.get("rpm_min") or hints.get("rpm_max") or info.get("anchors_used"))
     alts = info.get("alternatives") or []
-    if alts and alts[0]["extra_cost"] < AMBIGUOUS_COST and hints.get("kind") != "idle":
+    if alts and alts[0]["extra_cost"] < AMBIGUOUS_COST and hints.get("kind") == "idle" and not pinned:
+        out.append(f"Two readings of this idle are about equally likely: the one shown and x{alts[0]['rpm_factor']:g} of "
+                   f"it. Only the stated idle ({float(hints['idle_rpm']):.0f} rpm) decides between them, and one that is "
+                   "5-10 % off can flip the reading. Set rpm_hint: {min, max} about 15 % either side of the RPM this "
+                   "recording idles at.")
+    elif alts and alts[0]["extra_cost"] < AMBIGUOUS_COST:
         fix = ("The stated rpm_hint fits both readings; add anchors." if hints.get("rpm_min") or hints.get("rpm_max")
                else "Pin it with rpm_hint or anchors.")
         out.append(f"The engine order is ambiguous: the whole track could also be x{alts[0]['rpm_factor']:g} of what "
@@ -674,23 +682,26 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
             ref = ref if ref.sum() >= FIRED_HOLD_S / HOP_S else ok
         a, b = running_span(chans[0], rpm, ref)
         cut = [float(ref[:a].sum()) * HOP_S, float(ref[b:].sum()) * HOP_S]
+        if kind == "cold_start":
+            cut[0] = 0.0                   # before the fire nothing of the running engine can have been cut
         info["level_cut"] = [round(c, 2) if c > LEVEL_CUT_S else 0.0 for c in cut]
         rpm[:a], conf[:a] = np.nan, 0.0
         rpm[b:], conf[b:] = np.nan, 0.0
         i = np.flatnonzero(np.isfinite(rpm))
         if kind == "cold_start" and len(i) > 1:
             first = i[:1 + int(round(FIRE_SPIKE_S / HOP_S))]
-            step = np.flatnonzero(np.abs(np.diff(np.log(rpm[first]))) > FIRE_STEP)
+            gap = (np.diff(first) - 1) * HOP_S
+            step = np.flatnonzero(np.abs(np.diff(np.log(rpm[first]))) > FIRE_STEP + LINK_RISE * gap)
             if len(step):
                 rpm[i[0]:first[step[-1]] + 1], conf[i[0]:first[step[-1]] + 1] = np.nan, 0.0
     seen = np.flatnonzero(np.isfinite(rpm))
-    used = [bool(len(seen)) and float(np.min(np.abs(times[seen] - t))) < 0.5 for t, _ in anchors]
+    used = [bool(len(seen)) and float(np.min(np.abs(times[seen] - t))) <= ANCHOR_REACH_S for t, _ in anchors]
     info["anchors_used"] = [a for a, u in zip(anchors, used) if u]
     info["anchors_unused"] = [a for a, u in zip(anchors, used) if not u]
     info["anchors_missed"] = []
     for t, r in info["anchors_used"]:
         near = rpm[seen[np.abs(times[seen] - t) <= ANCHOR_REACH_S]]
-        got = float(near[np.argmin(np.abs(np.log(near / r)))]) if len(near) else None
-        if got is not None and abs(np.log2(got / r)) > ANCHOR_MISS:
+        got = float(near[np.argmin(np.abs(np.log(near / r)))])
+        if abs(np.log2(got / r)) > ANCHOR_MISS:
             info["anchors_missed"].append([t, r, round(got, 1)])
     return result()

@@ -174,7 +174,46 @@ cars/<slug>/out/
 
 ## How well it works
 
-Scores and their limits are in `bench/README.md`.
+Measured on simulated engines with exact ground truth, on engines held back from development, and on
+one real four-cylinder car with known RPM (`bench/README.md` has the tables and the method).
+
+- **Loops.** Every loop built has the exact length and pitch and no audible seam (worst seam
+  1.35, where 1 is the level of the loop itself). With a correct RPM track a loop is
+  1.8 dB RMS from the true steady sound of a simulated engine and
+  1.8 dB from the real car's own loops; cross-fading the nearest stretch of
+  recording, the usual manual method, scores 8.8 dB.
+- **RPM tracking, simulated.** 51 of 60 recordings are tracked within 2 % gross error,
+  including every idle, hold, limiter and cold start and every in-line engine. The others are quick blips
+  and sweeps of boxer, cross-plane V8, odd-firing V6 and V12 engines.
+- **RPM tracking, real car.** A warm idle is read right when the stated idle is right, but on this car
+  only the stated idle decides between two readings, so the idle is flagged until its RPM is stated with
+  `rpm_hint`. A steady clip is right once its RPM is stated
+  (29 of 29 with `rpm_hint`); without it
+  16 of 29 are read at a whole-number ratio of the truth. Revs and
+  sweeps are not reliable unaided (45 % of frames off, 23 % with five
+  anchors per clip): the loudest harmonic changes during a rev.
+- **Grades.** A wrong RPM track gives a loop that is seamless and exactly in tune with its wrong label, so
+  no measurement of the loop can catch it. The tracker's warnings do: on the real car every loop that
+  draws on a flagged clip was held at B (0 A / 91 B from an idle and two rev clips per
+  microphone with no RPM stated; 9 A / 44 B with a sweep and holds added and the RPM of
+  idles and holds stated; the A loops are idles and holds at their own RPM). The price is that loops from flagged clips stay at B until the overlay in the report has
+  been looked at and the clip marked `checked`.
+
+Limits to know about:
+
+- There is no real free-rev recording with independently measured RPM in the benchmark. Moving RPM on real
+  audio is tested on material replayed from a loop bank, so expect to place `anchors` on real revs.
+- The engine data in `car.yaml` is taken on trust. A wrong cylinder count can put every clip at a wrong
+  ratio without a warning. A cold or fast idle labelled `idle` is read near the stated idle, usually at
+  half its true RPM, unless it carries an `rpm_hint`; the tracker warns in about
+  90 % of such cases on simulated engines, and an idle described as cold or fast in its
+  file name or notes is held at grade B until it has one.
+- A steady tone in the background (fan, mains hum, a second engine) is tracked as an engine.
+- Loops are only as good as the material near their RPM. Blips alone give thin `on` loops; holds and a slow
+  sweep give the best ones.
+- The loop builder trusts the RPM track. A stretch tracked at a whole-number ratio of its true RPM is used
+  as if it were right, and only the warnings on the clip say so.
+- Derived positions are a tone control learnt from one position pair, not a recording.
 
 ## Other software
 

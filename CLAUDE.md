@@ -36,10 +36,11 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    | `kind` | `idle`, `rev` (free-rev blips), `sweep` (slow climb), `hold` (steady RPM), `cold_start`, `limiter`, `driving` |
 
    `carsynth new` guesses labels from file names and writes `TODO` where a name says nothing or names two
-   positions. Of two kinds in one name the later stage is written (idle then revs: `rev`; sweep into the
-   limiter: `limiter`); only `hold` or `driving` next to another kind gives `TODO`. A guess is only a guess:
-   check every label against the user's description. If a description does
-   not say where the microphone was or what the engine was doing, ask; never guess silently.
+   positions. Of two kinds in one name the one ranking higher in `cold_start`, `limiter`, `sweep`, `rev`,
+   `idle` is written (idle then revs: `rev`; sweep into the limiter: `limiter`); only `hold` or `driving`
+   next to another kind gives `TODO`. A guess is only a guess: check every label against the user's
+   description. If a description does not say where the microphone was or what the engine was doing, ask;
+   never guess silently.
 
    `idle` and `hold` mean the clip sits at an RPM. Their whole length is `on` material, whatever the track
    does from frame to frame, except where a hold steps down from one level to the next (that fall feeds
@@ -50,7 +51,7 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    idle) needs `rpm_hint: {min, max}` about 15 % either side of its own RPM: ask the user what it sat at
    whenever a description says cold, fast or high idle. Without the hint the tracker reads it at half speed.
    Often it then says that the scale "rests on the label 'idle'", but not always: engines whose loudest
-   repeat is not the firing rate (boxers, V-twins, odd-fire V6, V10) give no warning at all, and neither
+   repeat is not the firing rate (boxers, V-twins, 180-degree twins, odd-fire V6, V10) give no warning, nor
    does any engine above about 2.5x the stated idle (read at a half or a third). An idle whose file name or
    `notes` say cold, fast, high, choke or warming up is therefore drafted with an `rpm_hint` to fill in, and
    is held in doubt until it has one; put the user's own words about a clip in its `notes`.
@@ -93,6 +94,10 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    - "engine order is ambiguous" or "a steady clip cannot tell engine orders apart": the track may be a
      whole-number ratio off. For a steady clip get the RPM from the user and set `rpm_hint`. For a rev or
      sweep a hint that spans idle to peak fits both readings and changes nothing: add `anchors`.
+   - "Two readings of this idle are about equally likely": the loudest repeat of this idle is a high
+     harmonic, and only the stated idle chose between two readings 1.2 to 1.5 times apart; a stated idle that
+     is 5-10 % off picks the wrong one. Ask what the recording idled at (a tachometer reading) and set
+     `rpm_hint` about 15 % either side.
    - "the RPM scale of this clip rests on the label": the clip never showed the idle (or redline) its label
      promises, and without that label the tracker would read it at the stated ratio. Ask the user for the
      RPM range and set `rpm_hint`. On an `idle` clip the tracker's own reading would also be an idle (0.5 to
@@ -121,8 +126,9 @@ do not process real recordings until it prints `SELFTEST PASSED`.
      in the background (mains hum, a fan, another engine idling) repeats just as an engine does and is
      tracked as one; trim it away. Only `idle` and `cold_start` clips drop the parts where the engine is not
      running (before it fires, after it is switched off) by themselves, by level. When that rule drops more
-     than a second that repeats at idle RPM the log says so ("taken as engine not running"); if the engine
-     was running there and only the level changed, that stretch is simply not used.
+     than a second that repeats at idle RPM (for a `cold_start`: at the end of the clip) the log says so
+     ("taken as engine not running"); if the engine was running there and only the level changed, that
+     stretch is simply not used.
    - a `trim` on a `cold_start` clip that cuts the starter away also cuts it from the engine-start sample.
 
    Re-run `analyse` until the tracks are right. Loops built on a wrong track are wrong in pitch and cannot be

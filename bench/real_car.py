@@ -2,8 +2,8 @@
 
     python bench/real_car.py [--tier rich|poor] [--anchors N]
 
-rich: idle, two rev clips, a sweep, and every second original loop as a `hold` with the RPM hint a user reading
-      the tachometer would give. poor: idle and two rev clips only.
+rich: idle, two rev clips, a sweep, and every second original loop as a `hold`; the idle and the holds carry the
+      RPM hint a user reading the tachometer would give. poor: idle and two rev clips only, nothing stated.
 Loops are requested at the RPMs of the original loops that were NOT given as holds, and compared with them.
 """
 from __future__ import annotations
@@ -48,6 +48,9 @@ def make_car(tier: str, anchors: int):
             write_mp3(car / "raw" / f"{cid}.mp3", c["y"])
             truth[cid] = (c["true_rpm"], c["true_state"])
             lines.append(f"  - file: raw/{cid}.mp3\n    position: {position}\n    kind: {c['kind']}\n")
+            if tier == "rich" and c["kind"] == "idle":
+                at = float(np.median(c["true_rpm"][c["true_state"] == 2]))
+                lines.append(f"    rpm_hint: {{min: {0.85 * at:.0f}, max: {1.15 * at:.0f}}}\n")
             if anchors and c["kind"] != "idle":
                 dur = len(c["y"]) / rf.SR
                 ts = np.linspace(0.5, dur - 0.5, anchors)

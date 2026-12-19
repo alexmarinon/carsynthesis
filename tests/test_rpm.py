@@ -175,15 +175,52 @@ def test_an_idle_far_from_the_stated_idle_says_its_scale_rests_on_the_label():
     assert gross_pct(told, r) < 3.0 and not told["info"]["warnings"]
 
 
-def test_an_idle_whose_loudest_repeat_is_a_harmonic_of_the_firing_rate_is_not_put_in_doubt():
+def test_an_idle_whose_loudest_repeat_is_a_harmonic_of_the_firing_rate_says_what_its_reading_rests_on():
     r = se.render_steady("i4", 850.0, 0.1, "exhaust", dur=6.0)
     y = r.audio.astype(float)
-    for harmonic, doubted in ((4, False), (2, True)):
+    assert rpm.track(y, SR, dict(HINTS, kind="idle"))["info"]["warnings"] == []
+    for harmonic, said in ((4, "Two readings of this idle"), (2, "rests on the label")):
         f = 850.0 / 60.0 * 2 * harmonic
         band = signal.sosfiltfilt(signal.butter(4, [0.85 * f, 1.18 * f], "bandpass", fs=SR, output="sos"), y)
         res = rpm.track(6.0 * band + 0.05 * y, SR, dict(HINTS, kind="idle"))
         assert abs(np.nanmedian(res["rpm"]) / 850.0 - 1.0) < 0.02 and "rare_order" not in res["info"]
-        assert any("rests on the label" in w for w in res["info"]["warnings"]) == doubted
+        assert [said in w for w in res["info"]["warnings"]] == [True]
+        hinted = rpm.track(6.0 * band + 0.05 * y, SR, dict(HINTS, kind="idle", rpm_min=720.0, rpm_max=980.0))
+        assert abs(np.nanmedian(hinted["rpm"]) / 850.0 - 1.0) < 0.02 and hinted["info"]["warnings"] == []
+    off = rpm.track(6.0 * band + 0.05 * y, SR, dict(HINTS, kind="idle", idle_rpm=782.0))
+    assert abs(np.nanmedian(off["rpm"]) / 850.0 - 1.0) < 0.02
+
+
+def test_between_two_readings_of_an_idle_the_one_nearer_the_stated_idle_is_taken_and_the_tie_is_reported():
+    y = se.render_steady("i4", 850.0, 0.1, "exhaust", dur=6.0).audio.astype(float)
+    f = 850.0 / 60.0 * 2 * 4
+    x = 6.0 * signal.sosfiltfilt(signal.butter(4, [0.85 * f, 1.18 * f], "bandpass", fs=SR, output="sos"), y) + 0.05 * y
+    for stated, ratio, other in ((918.0, 1.0, "x1.333"), (1000.0, 4.0 / 3.0, "x0.75")):
+        res = rpm.track(x, SR, dict(HINTS, kind="idle", idle_rpm=stated))
+        assert abs(np.nanmedian(res["rpm"]) / 850.0 - ratio) < 0.02
+        assert any("Two readings of this idle" in w and other in w for w in res["info"]["warnings"])
+
+
+def test_an_anchor_away_from_every_tracked_frame_is_not_used_and_one_within_reach_is_compared():
+    hold = se.render_steady("i4", 3000.0, 0.5, "exhaust", dur=3.0).audio.astype(float)
+    y = np.concatenate([np.zeros(SR), hold])
+    hints = dict(HINTS, kind="hold", rpm_min=2700.0, rpm_max=3300.0)
+    far = rpm.track(y, SR, dict(hints, anchors=[[0.7, 6000.0]]))
+    assert far["info"]["anchors_unused"] == [[0.7, 6000.0]] and far["info"]["anchors_used"] == []
+    assert abs(np.nanmedian(far["rpm"]) / 3000.0 - 1.0) < 0.02
+    near = rpm.track(y, SR, dict(hints, anchors=[[0.9, 6000.0]]))
+    assert near["info"]["anchors_used"] == [[0.9, 6000.0]] and [m[:2] for m in near["info"]["anchors_missed"]] == [[0.9, 6000.0]]
+
+
+def test_a_cold_start_keeps_its_run_up_across_a_dropout_and_does_not_report_its_lead_in():
+    for name, seed in (("v12", 23), ("boxer4", 23)):
+        r = se.render_case(name, "cold_start", "engine_bay", seed=seed)
+        eng = se.ENGINES[name]
+        hints = {"cylinders": eng.cylinders, "idle_rpm": float(eng.idle_rpm), "redline_rpm": float(eng.redline_rpm), "kind": "cold_start"}
+        res = rpm.track(r.audio.astype(float), SR, hints)
+        fire = np.flatnonzero(r.state == 2)[0] / SR
+        first = res["times"][np.isfinite(res["rpm"])][0]
+        assert res["info"]["level_cut"] == [0.0, 0.0] and 0.0 <= first - fire < 0.1
 
 
 def test_a_pin_that_pulls_the_clip_to_a_rare_order_is_reported(steady):
