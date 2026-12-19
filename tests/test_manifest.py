@@ -1,4 +1,6 @@
+import numpy as np
 import pytest
+import soundfile as sf
 
 from carsynth import manifest
 
@@ -11,6 +13,48 @@ from carsynth import manifest
     ("inside slow sweep", ("interior", "sweep")),
     ("rev limiter rear", ("exhaust", "limiter")),
     ("IMG_2231", (None, None)),
+    ("interior rear seat idle", ("interior", "idle")),
+    ("inside engine bay idle", (None, "idle")),
+    ("engine rev exhaust", ("exhaust", "rev")),
+    ("intake throttle body idle", ("intake", "idle")),
+    ("exhaust revlimiter", ("exhaust", "limiter")),
+    ("exhaust revs to limiter", ("exhaust", "limiter")),
+    ("exhaust slow revs", ("exhaust", "sweep")),
+    ("exhaust idle then revs", ("exhaust", "rev")),
+    ("cold start then idle exhaust", ("exhaust", "cold_start")),
+    ("idle after start, exhaust", ("exhaust", "idle")),
+    ("exhaust start", ("exhaust", "cold_start")),
+    ("exhaust steady idle", ("exhaust", None)),
+    ("interior driving steady 3000", ("interior", None)),
+    ("interior - throttle held at 3000", ("interior", "hold")),
+    ("rear seats idle", ("interior", "idle")),
+    ("rear bench idle", (None, "idle")),
+    ("rear idle", ("exhaust", "idle")),
+    ("exhaust from inside", (None, None)),
+    ("in car park idle", (None, "idle")),
+    ("outside temp -5 cold start", (None, "cold_start")),
+    ("engine off coasting", (None, None)),
+    ("engine start", ("engine_bay", "cold_start")),
+    ("exhaust rolling start 60-130", ("exhaust", None)),
+    ("stop start traffic interior", ("interior", None)),
+    ("light throttle 2000rpm exhaust", ("exhaust", None)),
+    ("reversing out of garage", (None, None)),
+    ("Holden VE SS exhaust", ("exhaust", None)),
+    ("idler pulley noise", (None, None)),
+    ("exhaust idle on ramps", ("exhaust", "idle")),
+    ("dyno pull exhaust", ("exhaust", "sweep")),
+    ("pull away from lights interior", ("interior", None)),
+    ("idle to redline exhaust", ("exhaust", None)),
+    ("speed limiter 250 onboard", ("interior", None)),
+    ("steady revs exhaust", ("exhaust", "hold")),
+    ("interior revs held at 3000", ("interior", "hold")),
+    ("exhaust_hold_3000_then_revs", ("exhaust", None)),
+    ("exhaust hold at 3000 then a few revs", ("exhaust", None)),
+    ("exhaust steady revs then revs", ("exhaust", None)),
+    ("exhaust 3000 revs", ("exhaust", None)),
+    ("ExhaustIdle", ("exhaust", "idle")),
+    ("interior2", ("interior", None)),
+    ("driver's seat idle", ("interior", "idle")),
 ])
 def test_guess_labels(text, expected):
     assert manifest.guess_labels(text) == expected
@@ -59,6 +103,10 @@ def test_load_good(tmp_path):
     ("clips:", "output: {loop_second: [1, 2]}\nclips:", "unknown key"),
     ("clips:", "derive: [{position: intake, from: exhaust, method: preset}]\nclips:", "no preset"),
     ("car: {name: Test Car}", "car: {name: 'Test", "not valid YAML"),
+    ("anchors: [[1.5, 3000]]", "trim: [2, .inf]", "trim must be"),
+    ("kind: rev,", "kind: rev, use: false,", "no recording to use"),
+    ("clips:", "clips: []\nclips:", "line 5: 'clips' is written twice"),
+    ("kind: rev,", "kind: rev, trim: [1, 5], trim: [2, 5],", "'trim' is written twice"),
 ])
 def test_load_rejects(tmp_path, old, new, needle):
     with pytest.raises(manifest.ManifestError, match=needle):
@@ -101,3 +149,88 @@ def test_draft_quotes_awkward_names(tmp_path):
 def test_clip_start_is_the_trim_start(tmp_path):
     man = manifest.load(write_car(tmp_path, GOOD.replace("anchors: [[1.5, 3000]]", "anchors: [[2.5, 3000]], trim: [2.0, 9.0]")))
     assert man.clips[0].start == 2.0 and man.clips[0].anchors == [(2.5, 3000.0)]
+
+
+def test_names_without_latin_letters_keep_distinct_ids(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    names = ["\u0432\u044b\u0445\u043b\u043e\u043f \u0445\u043e\u043b\u043e\u0441\u0442\u043e\u0439.mp3",
+             "\u0441\u0430\u043b\u043e\u043d \u0445\u043e\u043b\u043e\u0441\u0442\u043e\u0439.mp3", "---.mp3"]
+    for name in names:
+        (raw / name).write_bytes(b"x")
+    text = manifest.draft(tmp_path, "\u041b\u0430\u0434\u0430 \u041d\u0438\u0432\u0430", "i4", 850, 7000)
+    (tmp_path / "car.yaml").write_text(text.replace("position: TODO", "position: exhaust").replace("kind: TODO", "kind: idle"),
+                                       encoding="utf-8")
+    man = manifest.load(tmp_path)
+    ids = [c.id for c in man.clips]
+    assert man.slug == "lada_niva" and "vykhlop_kholostoy" in ids and "salon_kholostoy" in ids
+    assert len(set(ids)) == 3 and all(ids)
+    assert manifest.slugify("\u2014") == "car"
+
+
+def test_clashing_file_names_are_named(tmp_path):
+    body = GOOD + "  - {file: 'raw/A!.mp3', position: exhaust, kind: idle}\n"
+    write_car(tmp_path, body)
+    (tmp_path / "raw" / "A!.mp3").write_bytes(b"x")
+    with pytest.raises(manifest.ManifestError, match="raw/a.mp3 and raw/A!.mp3"):
+        manifest.load(tmp_path)
+
+
+def test_draft_leaves_out_files_that_are_not_recordings(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    for name in ("exhaust idle.mp3", "notes.txt", "photo.JPG"):
+        (raw / name).write_bytes(b"x")
+    text = manifest.draft(tmp_path, "My Car", "i4", 850, 7000)
+    assert "exhaust idle.mp3" in text and "notes.txt" not in text and "photo" not in text
+
+
+def test_an_idle_named_cold_or_fast_is_drafted_with_an_rpm_hint_to_fill_in(tmp_path):
+    (tmp_path / "raw").mkdir()
+    for name in ("interior cold idle.mp3", "exhaust idle.mp3", "exhaust fast revs.mp3", "bay_high-idle.mp3"):
+        (tmp_path / "raw" / name).write_bytes(b"x")
+    text = manifest.draft(tmp_path, "Car", "i4", 850, 7000)
+    blocks = text.split("  - file: ")[1:]
+    assert ["rpm_hint: {min: TODO, max: TODO}" in b for b in blocks] == [True, False, False, True]
+    (tmp_path / "car.yaml").write_text(text.replace("position: TODO", "position: engine_bay"))
+    with pytest.raises(manifest.ManifestError, match="rpm_hint"):
+        manifest.load(tmp_path)
+    assert manifest.fast_idle_word("warming up, idle") == "warming up" and manifest.fast_idle_word("idle, coldest day") is None
+
+
+def test_new_reports_a_missing_or_empty_source_folder(tmp_path, capsys):
+    from carsynth import cli
+
+    base = ["--name", "My Car", "--layout", "i4", "--idle", "850", "--redline", "7000"]
+    assert cli.main(["new", str(tmp_path / "a"), *base, "--from", str(tmp_path / "nowhere")]) == 2
+    assert "no such folder" in capsys.readouterr().err and not (tmp_path / "a").exists()
+    (tmp_path / "phone" / "export").mkdir(parents=True)
+    (tmp_path / "phone" / "export" / "exhaust idle.mp3").write_bytes(b"x")
+    assert cli.main(["new", str(tmp_path / "b"), *base, "--from", str(tmp_path / "phone")]) == 0
+    out = capsys.readouterr().out
+    assert "No recordings found" in out and "not searched: export" in out
+    assert cli.main(["check", str(tmp_path / "b")]) == 2
+    assert "no recording to use" in capsys.readouterr().err
+    sf.write(tmp_path / "phone" / "rear seat idle.wav", np.zeros(4800, np.float32), 48000)
+    (tmp_path / "phone" / "Thumbs.db").write_bytes(b"x")
+    (tmp_path / "phone" / "exhaust idle.sfk").write_bytes(b"peaks")
+    assert cli.main(["new", str(tmp_path / "b"), *base, "--force", "--from", str(tmp_path / "phone")]) == 0
+    out = capsys.readouterr().out
+    assert "check every one" in out and "not searched: export" in out
+    assert "no audio found in them: Thumbs.db, exhaust idle.sfk" in out
+    text = (tmp_path / "b" / "car.yaml").read_text()
+    assert "position: interior" in text and text.count("- file:") == 1
+
+
+def test_a_key_written_twice_under_a_merge_key_is_refused(tmp_path):
+    clip = "  - {<<: {position: interior, position: exhaust}, file: raw/a.mp3, kind: idle}\n"
+    with pytest.raises(manifest.ManifestError, match="'position' is written twice"):
+        manifest.load(write_car(tmp_path, GOOD + clip))
+
+
+def test_an_id_does_not_depend_on_how_the_name_is_normalised_and_stays_short():
+    import unicodedata
+    name = "\u30ac\u30ec\u30fc\u30b8 \u30a2\u30a4\u30c9\u30ea\u30f3\u30b0"
+    assert manifest._ascii_id(unicodedata.normalize("NFD", name)) == manifest._ascii_id(name) == "gareji_aidoringu"
+    long_a, long_b = manifest._ascii_id("\u6392\u6c14" * 60 + "a"), manifest._ascii_id("\u6392\u6c14" * 60 + "b")
+    assert len(long_a) <= manifest.ID_MAX and long_a != long_b

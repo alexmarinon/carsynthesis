@@ -10,7 +10,7 @@ import numpy as np
 from scipy import fft as sfft
 from scipy import ndimage, signal
 
-VERSION = "9"
+VERSION = "10"
 
 SR_A = 12000
 HOP_S = 0.01
@@ -65,6 +65,15 @@ RATIO_SIGMA = 0.03
 LABELS_PER_CYL = 4            # labels run from 1 (once per cycle) to this many times the cylinder count
 AMBIGUOUS_COST = 1.0
 MANY_SWITCHES = 4
+RARE_ORDER = 0.1              # label_prior at or below which an order that is no harmonic of the firing rate is
+                              # one the engine rarely produces
+IDLE_SPAN = (0.5, 2.5)        # an engine at idle, cold or fast idle included, runs within these multiples of its
+                              # warm idle; a reading outside them is not an idle whatever the tracker prefers
+ANCHOR_REACH_S = 0.2          # a track answers an anchor with its nearest value within this time of it,
+ANCHOR_MISS = 0.08            # and misses it when that is further off than this many octaves
+FIRE_SPIKE_S = 0.1            # cold start: tracked frames this soon after the fire that end in a step of over
+FIRE_STEP = 0.25              # this much in ln(rpm) are the run-up, read at a wrong order, and are dropped
+LEVEL_CUT_S = 1.0             # report it when the level rule drops more than this of frames tracked at idle RPM
 
 
 # ---------------------------------------------------------------------------------------------- period salience
@@ -518,12 +527,14 @@ def interpret(segs: list, period: np.ndarray, z: np.ndarray, times: np.ndarray, 
 
 
 ASSUMED = {"rev": "comes down to idle ({idle:.0f} rpm)", "sweep": "comes down to idle ({idle:.0f} rpm)",
-           "limiter": "reaches the redline ({redline:.0f} rpm)"}
+           "limiter": "reaches the redline ({redline:.0f} rpm)", "idle": "idles near the stated idle ({idle:.0f} rpm)"}
 
 
 def _assumes(hints: dict) -> bool:
     """The clip's kind says where its RPM range lies, and no stated range overrides it."""
     kind = hints.get("kind")
+    if kind == "idle":
+        return not (hints.get("rpm_min") or hints.get("rpm_max"))
     return kind in ASSUMED and not hints.get("rpm_max" if kind == "limiter" else "rpm_min")
 
 
@@ -532,8 +543,10 @@ def _warnings(info: dict, hints: dict) -> list:
     pinned = bool(hints.get("rpm_min") or hints.get("rpm_max") or info.get("anchors_used"))
     alts = info.get("alternatives") or []
     if alts and alts[0]["extra_cost"] < AMBIGUOUS_COST and hints.get("kind") != "idle":
+        fix = ("The stated rpm_hint fits both readings; add anchors." if hints.get("rpm_min") or hints.get("rpm_max")
+               else "Pin it with rpm_hint or anchors.")
         out.append(f"The engine order is ambiguous: the whole track could also be x{alts[0]['rpm_factor']:g} of what "
-                   "is shown. Pin it with rpm_hint or anchors.")
+                   f"is shown. {fix}")
     elif hints.get("kind") in ("hold", "driving") and not pinned and info.get("segments"):
         out.append("A steady clip cannot tell engine orders apart by itself; the RPM shown rests on the cylinder "
                    "count alone. Give rpm_hint if you know the RPM.")
@@ -544,6 +557,11 @@ def _warnings(info: dict, hints: dict) -> list:
         what = ASSUMED[hints["kind"]].format(idle=float(hints["idle_rpm"]), redline=float(hints["redline_rpm"]))
         out.append(f"The RPM scale of this clip rests on the label '{hints['kind']}': it was read as a clip that {what}. "
                    f"If it does not, the true RPM is x{info['assumed_factor']:g} of what is shown; give rpm_hint.")
+    if info.get("rare_order"):
+        m, n_cyl = info["rare_order"], int(hints.get("cylinders") or 0)
+        out.append(f"Most of this clip is read at {m:g} repeats per engine cycle, which a {n_cyl}-cylinder engine "
+                   f"rarely produces; the RPM shown may be off by a ratio such as x{m / n_cyl:.3g}. An anchor or "
+                   "rpm_hint that is 10-25 % off does this: check them against the overlay, and the cylinder count.")
     if info.get("slow_idle"):
         out.append("At idle this engine repeats more slowly than the tracker can follow (over 85 ms between firings); "
                    "idle and low RPM may be tracked at a whole-number ratio. Check the overlay and pin with rpm_hint.")
@@ -630,7 +648,15 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
         size = np.array([b - a for a, b in segs])
         order = np.argsort(seg_labels / free)
         factor = float((seg_labels / free)[order][np.searchsorted(np.cumsum(size[order]), size.sum() / 2.0)])
+        if hints.get("kind") == "idle":
+            unlabelled = np.median(np.concatenate([rpm_of_period / (period[a:b] * m) for (a, b), m in zip(segs, free)]))
+            if not IDLE_SPAN[0] * idle <= unlabelled <= IDLE_SPAN[1] * idle:
+                factor = 1.0
         info["assumed_factor"] = round(factor, 3) if abs(np.log(factor)) > 0.01 else 0.0
+    size = np.array([b - a for a, b in segs], float)
+    rare = np.array([n_cyl > 0 and m % n_cyl != 0 and label_prior(m, n_cyl) <= RARE_ORDER for m in seg_labels])
+    if size[rare].sum() > 0.5 * size.sum():
+        info["rare_order"] = float(max(set(seg_labels[rare]), key=lambda m: size[rare & (seg_labels == m)].sum()))
     strength = ndimage.median_filter(sal[np.arange(n), path], SAL_SPAN, mode="nearest")
     for (a, b), m in zip(segs, seg_labels):
         rpm[a:b] = rpm_of_period / (period[a:b] * m)
@@ -647,10 +673,24 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
             ref = ok & (rpm > 0.7 * idle) & (rpm < 1.45 * idle)
             ref = ref if ref.sum() >= FIRED_HOLD_S / HOP_S else ok
         a, b = running_span(chans[0], rpm, ref)
+        cut = [float(ref[:a].sum()) * HOP_S, float(ref[b:].sum()) * HOP_S]
+        info["level_cut"] = [round(c, 2) if c > LEVEL_CUT_S else 0.0 for c in cut]
         rpm[:a], conf[:a] = np.nan, 0.0
         rpm[b:], conf[b:] = np.nan, 0.0
-    seen = times[np.isfinite(rpm)]
-    used = [bool(len(seen)) and float(np.min(np.abs(seen - t))) < 0.5 for t, _ in anchors]
+        i = np.flatnonzero(np.isfinite(rpm))
+        if kind == "cold_start" and len(i) > 1:
+            first = i[:1 + int(round(FIRE_SPIKE_S / HOP_S))]
+            step = np.flatnonzero(np.abs(np.diff(np.log(rpm[first]))) > FIRE_STEP)
+            if len(step):
+                rpm[i[0]:first[step[-1]] + 1], conf[i[0]:first[step[-1]] + 1] = np.nan, 0.0
+    seen = np.flatnonzero(np.isfinite(rpm))
+    used = [bool(len(seen)) and float(np.min(np.abs(times[seen] - t))) < 0.5 for t, _ in anchors]
     info["anchors_used"] = [a for a, u in zip(anchors, used) if u]
     info["anchors_unused"] = [a for a, u in zip(anchors, used) if not u]
+    info["anchors_missed"] = []
+    for t, r in info["anchors_used"]:
+        near = rpm[seen[np.abs(times[seen] - t) <= ANCHOR_REACH_S]]
+        got = float(near[np.argmin(np.abs(np.log(near / r)))]) if len(near) else None
+        if got is not None and abs(np.log2(got / r)) > ANCHOR_MISS:
+            info["anchors_missed"].append([t, r, round(got, 1)])
     return result()

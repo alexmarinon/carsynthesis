@@ -20,7 +20,7 @@ import loop_metrics as lm
 import real_fixture as rf
 from common import RESULTS, load_impl, truth_track
 from eval_loops import CFG
-from eval_tracker import score_clip
+from eval_tracker import doubt_counts, score_clip
 
 
 def tracker_cases():
@@ -51,13 +51,14 @@ def run_tracker(a):
         row = score_clip(clip, est)
         rows.append(row)
         print(f"{row['name'][:40]:40s} gross {row['gross_pct']:6.2f}%  miss {row['missing_pct']:5.1f}%  "
-              f"fine med {row['fine_median_pct']:.3f}%  {row['ratio_errors'] or ''}")
+              f"fine med {row['fine_median_pct']:.3f}%  doubts {row['doubts']}  {row['ratio_errors'] or ''}")
     g = np.array([r["gross_pct"] for r in rows])
     steady = np.array(["_loop_" in r["name"] for r in rows])
     summary = {"impl": a.impl, "hint": a.hint, "anchors": a.anchors, "n": len(rows), "mean_gross_pct": float(g.mean()), "worst_gross_pct": float(g.max()),
                "clips_over_2pct_gross": int((g > 2).sum()), "original_loops_mean_gross_pct": float(g[steady].mean()),
                "original_loops_over_2pct_gross": int((g[steady] > 2).sum()), "original_loops": int(steady.sum()),
                "replayed_mean_gross_pct": float(g[~steady].mean()),
+               "doubts": doubt_counts(rows), "original_loops_doubts": doubt_counts([r for r, s in zip(rows, steady) if s]),
                "mean_fine_median_pct": float(np.nanmean([r["fine_median_pct"] for r in rows]))}
     return summary, [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
 

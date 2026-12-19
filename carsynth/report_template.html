@@ -68,6 +68,7 @@ th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--gri
 th { color: var(--ink2); font-weight: 500; font-size: 12px; position: sticky; top: 0; background: var(--surface); }
 th:first-child, td:first-child, td.l, th.l { text-align: left; }
 .scroll { overflow-x: auto; }
+td.notes { white-space: normal; min-width: 28ch; overflow-wrap: anywhere; }
 .heat td.c { text-align: center; min-width: 46px; border: 2px solid var(--surface); border-radius: 6px; cursor: default; }
 .heat td.c:hover, .heat td.c:focus { outline: 2px solid var(--ink); outline-offset: -2px; }
 .scale { display: flex; align-items: center; gap: 8px; color: var(--ink2); font-size: 12px; margin-top: 10px; }
@@ -148,7 +149,7 @@ details > summary { cursor: pointer; color: var(--ink2); margin-top: 6px; }
 
   <section class="card">
     <h2>RPM tracking per recording</h2>
-    <p class="sub">The line is the firing frequency implied by the tracked RPM. It should sit on a bright ridge of the spectrogram for the whole clip. Times count from the start of the file; rings mark the anchors given in car.yaml.</p>
+    <p class="sub">The line is the firing frequency implied by the tracked RPM. It should sit on one of the strongest ridges of the spectrogram (dark on a light page, bright on a dark page) for the whole clip. Times count from the start of the file; rings mark the anchors given in car.yaml.</p>
     <div id="clips"></div>
   </section>
 </div></div>
@@ -201,8 +202,8 @@ $("subtitle").textContent = `${D.engine.layout.toUpperCase()} · ${D.engine.cyli
   const items = [
     ["Recordings", D.clips.length, D.positions.map(posLabel).join(", ")],
     ["Loops built", D.loops.length, rp.length ? `${fmt(Math.min(...rp))}–${fmt(Math.max(...rp))} rpm` : "none"],
-    ["Graded good", g.A, D.loops.length ? `${Math.round(100 * g.A / D.loops.length)} % of loops` : ""],
-    ["Need a listen", g.B + g.C, g.C ? `${g.C} graded poor` : "none graded poor"],
+    ["Grade A (good)", g.A, D.loops.length ? `${Math.round(100 * g.A / D.loops.length)} % of loops` : ""],
+    ["Need a listen", g.B + g.C, `${g.B} grade B, ${g.C} grade C (poor)`],
   ];
   for (const [label, value, note] of items) {
     const t = el("div", { class: "tile" });
@@ -232,8 +233,9 @@ function ensureCtx() {
   if (ctx.state === "suspended") ctx.resume();
 }
 
-const idle = D.engine.idle_rpm, redline = D.engine.redline_rpm;
-const state = { position: D.positions[0], rpm: idle, throttle: 0, pedal: false, manual: false, voices: [] };
+const redline = D.engine.redline_rpm;
+const idleOf = (position) => { const l = D.loops.find((x) => x.position === position && x.load === "any"); return l ? l.rpm : D.engine.idle_rpm; };
+const state = { position: D.positions[0], rpm: idleOf(D.positions[0]), throttle: 0, pedal: false, manual: false, voices: [] };
 
 function layers(position) {
   const mine = D.loops.filter((l) => l.position === position);
@@ -247,6 +249,7 @@ function layers(position) {
 }
 function rpmRange() {
   const mine = D.loops.filter((l) => l.position === state.position).map((l) => l.rpm);
+  const idle = idleOf(state.position);
   if (!mine.length) return [idle, redline];
   return [Math.min(idle, ...mine), Math.max(...mine) * 1.08];
 }
@@ -334,7 +337,7 @@ function tick(t) {
   lastT = t;
   if (!state.manual) {
     const [lo, hi] = rpmRange();
-    const target = state.pedal ? hi : Math.max(lo, idle);
+    const target = state.pedal ? hi : Math.max(lo, idleOf(state.position));
     const tau = state.pedal ? 0.9 : 1.4;
     state.rpm += (target - state.rpm) * (1 - Math.exp(-dt / tau));
     const thrTarget = state.pedal ? 1 : 0;
@@ -371,7 +374,10 @@ function setMode(manual) {
   state.manual = manual;
   $("modeManual").setAttribute("aria-pressed", manual); $("modeDrive").setAttribute("aria-pressed", !manual);
   $("manualUi").hidden = !manual; $("driveUi").hidden = manual;
-  if (manual) { $("rpmSlider").value = Math.round(state.rpm); state.throttle = Number($("thrSlider").value); }
+  if (manual) {
+    state.rpm = Math.min(Math.max(state.rpm, rpmRange()[0]), rpmRange()[1]);
+    $("rpmSlider").value = Math.round(state.rpm); state.throttle = Number($("thrSlider").value);
+  }
 }
 $("modeManual").onclick = () => setMode(true);
 $("modeDrive").onclick = () => setMode(false);
@@ -381,6 +387,7 @@ $("thrSlider").oninput = (e) => { state.throttle = Number(e.target.value); };
   const withLoops = D.positions.filter((p) => D.loops.some((l) => l.position === p));
   if (!withLoops.length) { $("playerCard").hidden = true; return; }
   state.position = withLoops[0];
+  state.rpm = idleOf(state.position);
   for (const p of withLoops) {
     const b = el("button", { class: "btn", "aria-pressed": p === state.position }, posLabel(p));
     b.onclick = async () => {
@@ -453,7 +460,7 @@ function drawCoverage() {
   const head = el("tr");
   cols.forEach((c, i) => head.append(el("th", i < 2 || i === 5 || i === 10 ? { class: "l" } : {}, c)));
   t.append(head);
-  const gradeInfo = { A: ["good", "Good"], B: ["warn", "Check"], C: ["crit", "Poor"] };
+  const gradeInfo = { A: ["good", "A · Good"], B: ["warn", "B · Check"], C: ["crit", "C · Poor"] };
   for (const l of D.loops) {
     const tr = el("tr");
     const [cls, word] = gradeInfo[l.grade];
@@ -475,7 +482,7 @@ function drawCoverage() {
       el("td", {}, m.rpm_err_pct === undefined ? "–" : fmt(m.rpm_err_pct, 2) + " %"),
       el("td", {}, fmt(m.seam, 2)),
       el("td", {}, m.hnr_db === undefined ? "–" : fmt(m.hnr_db, 1) + " dB"),
-      el("td", { class: "l muted" }, (l.reasons || []).join("; ")),
+      el("td", { class: "l muted notes" }, (l.reasons || []).join("; ")),
       ptd,
     );
     t.append(tr);
@@ -613,7 +620,7 @@ function clipTable(clip) {
   for (let i = 0; i < n; i += step) {
     const tr = el("tr");
     const r = clip.track.rpm[i];
-    tr.append(el("td", {}, fmt(clip.track.t[i], 1) + " s"), el("td", {}, r === null ? "not running" : fmt(r)), el("td", {}, fmt(clip.track.conf[i], 2)));
+    tr.append(el("td", {}, fmt(clip.track.t[i] + (clip.t0 || 0), 1) + " s"), el("td", {}, r === null ? "not running" : fmt(r)), el("td", {}, fmt(clip.track.conf[i], 2)));
     t.append(tr);
   }
   const sc = el("div", { class: "scroll" });

@@ -25,7 +25,8 @@ def _resample_loop(audio: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
 
 
 def _bank(loops: list, position: str, load: str) -> list:
-    """Loops of one position for one load state, idle loop first, sorted by RPM."""
+    """Loops of one position for one load state with its idle loop, sorted by RPM. A position whose own idle is a
+    fast one can have loops below its idle loop."""
     mine = [lp for lp in loops if lp.position == position and lp.load in (load, "any")]
     return sorted(mine, key=lambda lp: lp.rpm)
 
@@ -95,7 +96,7 @@ def export_source(man, loops: list, out_dir: Path, sr: int) -> list:
         if not bank:
             continue
         top = bank[-1].rpm
-        picks = {"idle": bank[0]}
+        picks = {"idle": next((lp for lp in bank if lp.load == "any"), bank[0])}
         for name, frac in (("mid", 0.40), ("high", 0.75)):
             picks[name] = min(bank, key=lambda lp: abs(lp.rpm - frac * man.engine.redline_rpm))
         notes = {}

@@ -48,8 +48,10 @@ def score_clip(clip: dict, est: dict) -> dict:
     common = {}
     for name, v in (("x0.5", 0.5), ("x2", 2.0), ("x1.5", 1.5), ("x0.667", 2 / 3), ("x0.75", 0.75), ("x1.33", 4 / 3)):
         common[name] = int(np.sum(np.abs(bad_ratio / v - 1) < 0.05))
+    info = est.get("info") or {}
     return {
         "name": clip["name"],
+        "doubts": sum(len(info.get(k) or []) for k in ("warnings", "anchors_unused", "anchors_missed")),
         "gross_pct": 100.0 * gross.sum() / max(1, run.sum()),
         "missing_pct": 100.0 * (run & np.isnan(e)).sum() / max(1, run.sum()),
         "fine_median_pct": float(100.0 * np.median(err[fine])) if fine.any() else float("nan"),
@@ -58,6 +60,15 @@ def score_clip(clip: dict, est: dict) -> dict:
         "ratio_errors": {k: v for k, v in common.items() if v},
         "_grid": grid, "_est": e, "_true": np.where(run, tr[idx], np.nan),
     }
+
+
+def doubt_counts(rows: list) -> dict:
+    """Tracks that are wrong (over 2 % gross error) against the tracker's own doubts about them: its warnings and
+    the anchors it could not use or does not pass. The pipeline holds every loop of a doubted clip at grade B."""
+    wrong = np.array([r["gross_pct"] > 2 for r in rows])
+    flagged = np.array([r["doubts"] > 0 for r in rows])
+    return {"wrong_flagged": int((wrong & flagged).sum()), "wrong_unflagged": int((wrong & ~flagged).sum()),
+            "right_flagged": int((~wrong & flagged).sum()), "right_unflagged": int((~wrong & ~flagged).sum())}
 
 
 def main():
@@ -91,7 +102,7 @@ def main():
         rows.append(row)
         print(f"{row['name'][:44]:44s} gross {row['gross_pct']:6.2f}%  miss {row['missing_pct']:5.1f}%  "
               f"fine med {row['fine_median_pct']:.3f}%  p95 {row['fine_p95_pct']:.2f}%  FA {row['false_alarm_pct']:5.1f}%  "
-              f"{row['ratio_errors'] or ''}")
+              f"doubts {row['doubts']}  {row['ratio_errors'] or ''}")
         if a.plot:
             import matplotlib
             matplotlib.use("Agg")
@@ -110,6 +121,7 @@ def main():
                "worst_gross_pct": float(g.max()), "clips_over_2pct_gross": int((g > 2).sum()),
                "mean_fine_median_pct": float(np.nanmean(f)),
                "mean_false_alarm_pct": float(np.mean([r["false_alarm_pct"] for r in rows])),
+               "doubts": doubt_counts(rows),
                "runtime_x_realtime": float(np.mean([r["runtime_x"] for r in rows]))}
     print("\nSUMMARY", json.dumps(summary, indent=1))
     RESULTS.mkdir(exist_ok=True)

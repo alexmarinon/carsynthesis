@@ -59,3 +59,25 @@ def test_transfer_curve_recovers_a_known_filter(good_loop):
     want = np.interp(np.log(fc), np.log(freqs), gain)
     band = (fc > 60) & (fc < 8000)
     assert np.max(np.abs(est - want)[band]) < 1.5
+
+
+def test_a_recording_of_which_next_to_nothing_is_kept_is_refused(tmp_path):
+    import pytest
+
+    path = tmp_path / "a.wav"
+    sf.write(path, 0.1 * np.sin(np.arange(6 * SR) * 0.05).astype(np.float32), SR)
+    assert len(audio_io.decode_kept(path, "raw/a.wav")) == 6 * SR
+    assert len(audio_io.decode_kept(path, "raw/a.wav", (1.0, 20.0))) == 5 * SR
+    assert len(audio_io.decode_kept(path, "raw/a.wav", (5.4, 6.0))) > 0.5 * SR
+    for trim, needle in (((5.95, 20.0), "raw/a.wav: trim \\[5.95, 20\\] keeps 0.05 s of it"), ((7.0, 9.0), "keeps 0.00 s")):
+        with pytest.raises(audio_io.AudioError, match=needle):
+            audio_io.decode_kept(path, "raw/a.wav", trim)
+    sf.write(path, np.zeros(2400, np.float32), SR)
+    with pytest.raises(audio_io.AudioError, match="only 0.05 s long; a recording needs at least 0.5 s"):
+        audio_io.decode_kept(path, "raw/a.wav")
+
+
+def test_a_spectrogram_of_a_very_short_clip_does_not_fail():
+    from carsynth import report
+
+    assert report.spectrogram_png_b64(np.zeros(2400), SR, 400.0)

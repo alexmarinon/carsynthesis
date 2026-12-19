@@ -13,8 +13,8 @@ The method is fixed: the same recordings and the same `car.yaml` give the same l
 
 1. Open a Claude Code session on this repository.
 2. Upload the recordings and say, for each one, **where the microphone was** and **what the engine was
-   doing**. Add anything you know about RPM ("held at 3000", "idles at 900", "revved to about 6000",
-   "limiter cuts at 6800").
+   doing**. Add anything you know about RPM ("held at 3000", "idles at 900 warm, about 1300 cold",
+   "revved to about 6000", "limiter cuts at 6800").
 3. Name the car, or give the engine layout, idle and redline.
 
 Claude follows the runbook in `CLAUDE.md`: it files the recordings under `cars/<slug>/raw/`, writes
@@ -51,11 +51,12 @@ on the way up.
 | recording | `kind` | what it gives |
 |---|---|---|
 | 10 s of warm idle | `idle` | the idle loop; anchors the RPM scale for the whole car |
-| slow rev, 5-10 s from idle to near redline | `sweep` | on-throttle loops across the range |
-| let the revs fall from high RPM with the throttle closed | part of `sweep` / `rev` | off-throttle loops |
+| slow rev, 10 s or more from idle to near redline (several add up) | `sweep` | on-throttle loops across the range |
+| let the revs fall from high RPM with the throttle closed, a few times | part of `sweep` / `rev` | off-throttle loops |
 | 3 s steady at a few RPMs | `hold` | the best loops; say what RPM each was held at |
 | a few blips | `rev` | fills gaps; thin on its own |
 | cold start | `cold_start` | engine-start sample |
+| cold or fast idle | `idle` with `rpm_hint` | an idle loop at that RPM; say what RPM it sat at |
 | bouncing off the limiter | `limiter` | top of the range |
 
 Repeat for each microphone position (`exhaust`, `engine_bay`, `interior`, `intake`, `exterior`). A
@@ -95,6 +96,10 @@ clips:
   - file: raw/interior_idle.mp3
     position: interior
     kind: idle
+  - file: raw/interior_cold_idle.mp3
+    position: interior
+    kind: idle
+    rpm_hint: {min: 1150, max: 1450}      # an idle that is not the warm idle states its own RPM
     use: true
 
 output:
@@ -112,7 +117,8 @@ output:
 derive:
   - position: interior
     from: exhaust
-    method: match_eq    # match_eq needs one interior clip; preset (to interior only) needs none
+    method: match_eq    # match_eq needs an interior loop at an RPM the exhaust also has (a warm idle
+                        # of each is enough); preset (to interior only) needs none
 ```
 
 Everything about a car that changes the result lives in this file, so a build can always be repeated.
@@ -137,7 +143,8 @@ cars/<slug>/out/
   in a game engine without phasing.
 - `on` loops come from material where RPM was rising or held, `off` loops from falling RPM. Where one
   of the two is short near an RPM the builder fills in from the other and says how much.
-- With `rpms: auto`, loops sit on the `step` grid and at every RPM a `hold` recording sits at.
+- With `rpms: auto`, loops sit on the `step` grid and at every RPM a `hold` recording sits at; a grid
+  RPM within 6 % of a held one gives way to it (4000 becomes 4010), for every position.
 - Grades: **A** ship, **B** listen first, **C** do not ship. Each grade lists its reasons (seam, pitch,
   too little recording near that RPM, source pitched too far, too few different engine cycles, mostly
   material of the other throttle state, low tracking confidence, derived, or drawn from a recording
@@ -185,6 +192,10 @@ for voices and instruments: on the benchmark pYIN was wrong on about a third of 
 models cannot go low enough for an idle (a four-cylinder at 800 rpm fires at 27 Hz). Music loop finders
 (PyMusicLooper) look for beats, where an engine needs whole engine cycles. The method here follows
 computed order tracking and pitch-synchronous engine synthesis (Jagla, Maillard and Martin, JASA 2012).
+File names in other scripts become clip ids through `anyascii` (ISC licence; Unidecode is GPL, and the
+standard library's NFKD folding leaves nothing of a name without Latin letters). `car.yaml` is read with
+PyYAML and a loader that refuses a key written twice; ruamel.yaml and strictyaml do the same at the price
+of a second YAML dialect.
 
 ## Development
 

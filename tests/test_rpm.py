@@ -2,6 +2,7 @@ import dataclasses
 
 import numpy as np
 import pytest
+from scipy import signal
 
 from carsynth import rpm
 from carsynth.testing import synth_engine as se
@@ -162,3 +163,69 @@ def test_a_stated_range_overrides_the_idle_assumption():
     hints = {"cylinders": 4, "layout": "i4", "idle_rpm": 800.0, "redline_rpm": 7000.0, "kind": "idle"}
     res = rpm.track(r.audio.astype(float), SR, dict(hints, rpm_min=1275.0, rpm_max=1725.0))
     assert abs(np.nanmedian(res["rpm"]) / 1500.0 - 1.0) < 0.02
+
+
+def test_an_idle_far_from_the_stated_idle_says_its_scale_rests_on_the_label():
+    eng = dataclasses.replace(se.ENGINES["i4"], idle_rpm=850.0 * 1.6)
+    r = se.render(eng, se.profile_idle(eng, dur=5.0, seed=4), "exhaust", seed=4)
+    y = r.audio.astype(float)
+    free = rpm.track(y, SR, dict(HINTS, kind="idle"))
+    assert any("rests on the label 'idle'" in w and "x2 of what is shown" in w for w in free["info"]["warnings"])
+    told = rpm.track(y, SR, dict(HINTS, kind="idle", rpm_min=1150.0, rpm_max=1550.0))
+    assert gross_pct(told, r) < 3.0 and not told["info"]["warnings"]
+
+
+def test_an_idle_whose_loudest_repeat_is_a_harmonic_of_the_firing_rate_is_not_put_in_doubt():
+    r = se.render_steady("i4", 850.0, 0.1, "exhaust", dur=6.0)
+    y = r.audio.astype(float)
+    for harmonic, doubted in ((4, False), (2, True)):
+        f = 850.0 / 60.0 * 2 * harmonic
+        band = signal.sosfiltfilt(signal.butter(4, [0.85 * f, 1.18 * f], "bandpass", fs=SR, output="sos"), y)
+        res = rpm.track(6.0 * band + 0.05 * y, SR, dict(HINTS, kind="idle"))
+        assert abs(np.nanmedian(res["rpm"]) / 850.0 - 1.0) < 0.02 and "rare_order" not in res["info"]
+        assert any("rests on the label" in w for w in res["info"]["warnings"]) == doubted
+
+
+def test_a_pin_that_pulls_the_clip_to_a_rare_order_is_reported(steady):
+    y = steady.audio.astype(float)
+    off = rpm.track(y, SR, dict(HINTS, kind="hold", anchors=[[1.5, 2610.0]]))
+    assert abs(np.nanmedian(off["rpm"]) / 3000.0 - 0.8) < 0.02 and off["info"]["rare_order"] == 5.0
+    assert any("5 repeats per engine cycle" in w and "x1.25" in w for w in off["info"]["warnings"])
+    right = rpm.track(y, SR, dict(HINTS, kind="hold", anchors=[[1.5, 3000.0]]))
+    assert "rare_order" not in right["info"] and right["info"]["anchors_missed"] == []
+    assert not any("repeats per engine cycle" in w for w in right["info"]["warnings"])
+
+
+def test_anchors_the_track_does_not_pass_are_reported(steady):
+    res = rpm.track(steady.audio.astype(float), SR, dict(HINTS, kind="hold", anchors=[[1.0, 3000.0], [2.0, 6000.0]]))
+    missed = res["info"]["anchors_missed"]
+    assert [m[:2] for m in missed] == [[1.0, 3000.0], [2.0, 6000.0]] and res["info"]["anchors_unused"] == []
+    assert all(abs(np.log2(got / r)) > rpm.ANCHOR_MISS for _, r, got in missed)
+
+
+def test_the_run_up_after_the_fire_is_not_reported_at_a_wrong_order():
+    eng = se.ENGINES["v6"]
+    r = se.render_case("v6", "cold_start", "engine_bay", seed=23)
+    hints = {"cylinders": eng.cylinders, "idle_rpm": float(eng.idle_rpm), "redline_rpm": float(eng.redline_rpm), "kind": "cold_start"}
+    res = rpm.track(r.audio.astype(float), SR, hints)
+    i = np.flatnonzero(np.isfinite(res["rpm"]))
+    idx = np.clip((res["times"] * SR).astype(int), 0, len(r.rpm) - 1)
+    assert np.abs(np.diff(np.log(res["rpm"][i[:40]]))).max() < rpm.FIRE_STEP
+    assert np.abs(res["rpm"][i[:40]] / r.rpm[idx[i[:40]]] - 1.0).max() < 0.1
+    assert res["times"][i[0]] - np.argmax(r.state[idx] == 2) * rpm.HOP_S < 0.2
+
+
+def test_a_quiet_stretch_tracked_at_idle_and_dropped_by_level_is_reported():
+    r = se.render_case("i4", "idle", "engine_bay", seed=4, dur=10.0)
+    t = np.arange(len(r.audio)) / SR
+    quiet = r.audio.astype(float) * np.interp(t, [0.0, 4.0, 4.5, 10.0], [10 ** (-8 / 20), 10 ** (-8 / 20), 1.0, 1.0])
+    res = rpm.track(quiet, SR, dict(HINTS, kind="idle"))
+    start, end = res["info"]["level_cut"]
+    assert 3.5 < start < 4.6 and end == 0.0 and not res["info"]["warnings"]
+    assert rpm.track(r.audio.astype(float), SR, dict(HINTS, kind="idle"))["info"]["level_cut"] == [0.0, 0.0]
+
+
+def test_the_remedy_for_an_ambiguous_order_is_anchors_once_a_range_is_stated():
+    info = {"alternatives": [{"extra_cost": 0.4, "rpm_factor": 0.5}]}
+    assert "Pin it with rpm_hint or anchors" in rpm._warnings(info, dict(HINTS, kind="rev"))[0]
+    assert "add anchors" in rpm._warnings(info, dict(HINTS, kind="rev", rpm_min=800.0, rpm_max=6500.0))[0]

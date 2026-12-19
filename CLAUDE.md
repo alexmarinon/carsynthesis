@@ -23,7 +23,10 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    ```
 
    Layout, idle and redline anchor the RPM tracker. Take them from the user, otherwise look the engine up
-   and tell the user which values were assumed. A wrong cylinder count scales every RPM by a fixed ratio.
+   and tell the user which values were assumed. `idle_rpm` is the warm idle. A wrong cylinder count can put
+   every clip at a wrong whole-number ratio, not always the same one from clip to clip, and it can do so
+   without any warning (a four-cylinder described as a six reads 1.33x everywhere, consistently; described
+   as an eight it happens to read right).
 
 2. **Label every clip in `car.yaml`** from the user's description, using only this vocabulary:
 
@@ -32,8 +35,26 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    | `position` | `exhaust`, `engine_bay`, `interior`, `intake`, `exterior` |
    | `kind` | `idle`, `rev` (free-rev blips), `sweep` (slow climb), `hold` (steady RPM), `cold_start`, `limiter`, `driving` |
 
-   `carsynth new` guesses labels from file names and writes `TODO` where it cannot. If a description does not
-   say where the microphone was or what the engine was doing, ask; never guess silently.
+   `carsynth new` guesses labels from file names and writes `TODO` where a name says nothing or names two
+   positions. Of two kinds in one name the later stage is written (idle then revs: `rev`; sweep into the
+   limiter: `limiter`); only `hold` or `driving` next to another kind gives `TODO`. A guess is only a guess:
+   check every label against the user's description. If a description does
+   not say where the microphone was or what the engine was doing, ask; never guess silently.
+
+   `idle` and `hold` mean the clip sits at an RPM. Their whole length is `on` material, whatever the track
+   does from frame to frame, except where a hold steps down from one level to the next (that fall feeds
+   `off` loops). So label a cruise at constant RPM `hold`, not `driving`, and label a clip in which the
+   throttle is pumped `rev`, not `hold`.
+
+   An `idle` clip is taken to idle near the stated idle. A cold or fast idle (from about 1.4x the stated
+   idle) needs `rpm_hint: {min, max}` about 15 % either side of its own RPM: ask the user what it sat at
+   whenever a description says cold, fast or high idle. Without the hint the tracker reads it at half speed.
+   Often it then says that the scale "rests on the label 'idle'", but not always: engines whose loudest
+   repeat is not the firing rate (boxers, V-twins, odd-fire V6, V10) give no warning at all, and neither
+   does any engine above about 2.5x the stated idle (read at a half or a third). An idle whose file name or
+   `notes` say cold, fast, high, choke or warming up is therefore drafted with an `rpm_hint` to fill in, and
+   is held in doubt until it has one; put the user's own words about a clip in its `notes`.
+   A range wide enough to hold the stated idle as well (max 1.4 times min or more) settles nothing.
 
    A steady clip (`hold`, `driving`) cannot tell engine orders apart by itself. Ask the user what RPM it was
    at and set `rpm_hint: {min, max}` about 15 % either side. Without it the RPM rests on the cylinder count
@@ -47,7 +68,9 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    `rpm_hint`; a stated range overrides the assumption.
 
    `trim: [start_s, end_s]` and `anchors: [[time_s, rpm], ...]` are in seconds from the start of the file,
-   the time axis the report shows.
+   the time axis the report and every warning use. An anchor must be right to within about 5 %: one that
+   is 10-25 % off pulls the whole clip to a wrong ratio. A figure the user remembers roughly ("revved to
+   about 6000") is not an anchor; idle before a blip, a tachometer reading or a limiter are.
 
 3. **Check the tracking before building anything.**
 
@@ -57,19 +80,36 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    ```
 
    Open `cars/<slug>/out/report.html` (in a cloud session, screenshot it with Playwright and look). In every
-   spectrogram the orange line must sit on a bright ridge for the whole clip; anchors show as rings on it.
+   spectrogram the orange line must sit on one of the strongest ridges for the whole clip (ridges are dark
+   on a light page, which is what a screenshot shows, and bright on a dark page); anchors show as rings
+   on it.
    Confidence says how clearly the sound repeats, not whether the engine order is right, so a confident
    track can still be a whole-number ratio off. Act on every `WARNING`:
 
-   - idle tracked at about 2x, 1.5x or 0.5x the stated idle: wrong engine order. Fix `layout` / `cylinders`,
-     or pin the clip with `rpm_hint: {min, max}` or `anchors: [[time_s, rpm], ...]`.
+   - "Tracked idle is ... but car.yaml says ...": either the recording idles there (a cold idle: set a
+     narrow `rpm_hint: {min, max}` on the clip, and it gets an idle loop of its own at that RPM) or the
+     engine order is wrong (fix `layout` / `cylinders`). This check cannot be relied on to catch a wrong
+     cylinder count: the tracker pulls an idle clip towards the stated idle.
    - "engine order is ambiguous" or "a steady clip cannot tell engine orders apart": the track may be a
-     whole-number ratio off. Get the RPM from the user and set `rpm_hint`.
+     whole-number ratio off. For a steady clip get the RPM from the user and set `rpm_hint`. For a rev or
+     sweep a hint that spans idle to peak fits both readings and changes nothing: add `anchors`.
    - "the RPM scale of this clip rests on the label": the clip never showed the idle (or redline) its label
      promises, and without that label the tracker would read it at the stated ratio. Ask the user for the
-     RPM range and set `rpm_hint`.
+     RPM range and set `rpm_hint`. On an `idle` clip the tracker's own reading would also be an idle (0.5 to
+     2.5 times the stated one): a cold or fast idle, a wrong cylinder count, or a warm idle whose loudest
+     repeat is not the firing rate. Ask what the clip idled at and set `rpm_hint` around it, also when the
+     answer is the stated idle.
+   - "read at N repeats per engine cycle, which a K-cylinder engine rarely produces": an anchor or
+     `rpm_hint` that is 10-25 % off has pulled the clip to a wrong ratio, or the cylinder count is wrong.
+     Check the numbers with the user; drop an anchor that rests on a rough memory.
+   - "The track passes ... rpm at the anchor": track and anchor disagree there. Check the anchor's time
+     and RPM against the overlay; two anchors that cannot both be right show up this way.
+   - "The track leaves the stated rpm_hint": either the hint leaves part of the clip out (widen it or trim)
+     or the track is at a wrong ratio; if the hint is right, add `anchors`.
    - "the anchor ... was not used": the engine is not tracked at that time. Check the time (file time, not
      time after the trim) or move the anchor onto a tracked part.
+   - "sudden jumps": the line steps between harmonics somewhere. Find the step in the overlay and anchor
+     either side of it.
    - "repeats more slowly than the tracker can follow": a big single or twin idling very low; the idle is
      read too high. Pin it with `rpm_hint`.
    - the line stays flat, or steps by 2x, while the harmonics in the spectrogram sweep through it: on real
@@ -80,13 +120,19 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    - talking, wind, a second car: cut it with `trim: [start_s, end_s]`, or set `use: false`. A steady tone
      in the background (mains hum, a fan, another engine idling) repeats just as an engine does and is
      tracked as one; trim it away. Only `idle` and `cold_start` clips drop the parts where the engine is not
-     running (before it fires, after it is switched off) by themselves, by level.
+     running (before it fires, after it is switched off) by themselves, by level. When that rule drops more
+     than a second that repeats at idle RPM the log says so ("taken as engine not running"); if the engine
+     was running there and only the level changed, that stretch is simply not used.
+   - a `trim` on a `cold_start` clip that cuts the starter away also cuts it from the engine-start sample.
 
    Re-run `analyse` until the tracks are right. Loops built on a wrong track are wrong in pitch and cannot be
    rescued later.
 
-   Warnings about the engine order, a wrong idle, RPM above the redline, order changes, jumps or unused
-   anchors put the RPM track itself in doubt, and every loop that draws on such a clip is held at grade B. Some of these warnings stay even when the track is right (on
+   Warnings about the engine order (ambiguous, rare, resting on the label), a wrong idle, RPM above the
+   redline, a track outside its `rpm_hint`, order changes, jumps, and anchors that were not used or that the
+   track does not pass put the RPM track itself in doubt, and every loop that draws on such a clip is held
+   at grade B. An idle recording in doubt also does not set the car's idle (the stated idle is used).
+   Some of these warnings stay even when the track is right (on
    real cars the loudest harmonic changes during a rev). Once the overlay of a flagged clip has been looked
    at and the line follows one harmonic from start to end, set `checked: true` on that clip. Never set it
    without looking, and remove it again after any change to the clip's `trim`, `rpm_hint` or `anchors`.
@@ -97,10 +143,12 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    carsynth build cars/<slug> --zip
    ```
 
-   Every loop is measured and graded: A = ship, B = listen first, C = do not ship. Read the reasons. The fix
-   for a thin or missing RPM range is more source material (the report lists what to record), never hand
-   editing a loop. With `rpms: auto` a loop is also built at every RPM a `hold` clip sits at. The log and
-   the report list requested RPMs that were not built and recordings no loop draws on.
+   Every loop is measured and graded: A = ship, B = listen first, C = do not ship. Read the reasons (the
+   Notes column of the report's loop table, and `reasons` in `loops.json`). The fix for a thin or missing
+   RPM range is more source material (the report lists what to record), never hand editing a loop. With
+   `rpms: auto` a loop is also built at every RPM a `hold` clip sits at; a grid RPM within 6 % of a held RPM
+   gives way to it, for every position (4000 becomes 4010). The log and the report list requested RPMs and
+   positions that were not built and recordings no loop draws on.
 
 5. **Deliver** the zip in `cars/<slug>/out/` (named `<car.slug>_loops.zip` after the slug in `car.yaml`;
    it holds the loops, start samples, exports, `loops.json` and the report) and `report.html` to the user,
@@ -118,8 +166,11 @@ do not process real recordings until it prints `SELFTEST PASSED`.
 - `on` loops come from material where RPM is rising or held (throttle open), `off` loops from falling RPM
   (throttle closed). A recording made only of quick blips has very little `on` material per RPM; where one
   state is short the builder fills in from the other, and a loop made mostly that way is graded B.
-- Each position's idle loop sits at the idle of that position's own recording when it differs from the
-  car's (a cold idle against a warm one); `loops.json` has the exact RPM of every loop.
+- Every idle recording gives its position an idle loop at the RPM it idles at (recordings within 6 % of
+  each other share one). Beyond 0.7 to 1.45 times the stated idle a recording counts only when it states
+  its RPM with a narrow `rpm_hint`; such a cold or fast idle gets its loop next to the one at the car's
+  idle, so a position can have two idle loops. On- and off-throttle RPMs within 6 % of an idle loop give
+  way to it. `loops.json` has the exact RPM of every loop.
 - Derived positions (`derive:` in `car.yaml`) are an approximation and are always graded B.
 
 ## Layout

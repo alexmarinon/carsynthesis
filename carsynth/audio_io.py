@@ -12,6 +12,7 @@ import numpy as np
 import soundfile as sf
 
 SR = 48000
+MIN_CLIP_S = 0.5              # less than this of a recording cannot be tracked
 
 
 class AudioError(RuntimeError):
@@ -52,7 +53,27 @@ def probe(path: Path) -> dict:
             "duration": float(info.get("format", {}).get("duration", 0.0))}
 
 
-def decode(path: Path, sr: int = SR, mono: bool = True, trim: tuple | None = None) -> np.ndarray:
+def has_audio(path: Path) -> bool:
+    try:
+        probe(path)
+    except AudioError:
+        return False
+    return True
+
+
+def decode_kept(path: Path, name: str, trim: tuple | None = None, sr: int = SR) -> np.ndarray:
+    """Mono audio of what `trim` keeps of a recording; refused when that is under MIN_CLIP_S. Measured on the
+    decoded audio: the duration a container states is only an estimate for some files (an mp3 with a variable
+    bit rate and no header, raw AAC)."""
+    y = decode(path, sr, mono=True, trim=trim, empty_ok=True)
+    kept = len(y) / sr
+    if kept < MIN_CLIP_S - 0.001:
+        why = f"trim [{trim[0]:g}, {trim[1]:g}] keeps {kept:.2f} s of it" if trim else f"it is only {kept:.2f} s long"
+        raise AudioError(f"{name}: {why}; a recording needs at least {MIN_CLIP_S:g} s.")
+    return y
+
+
+def decode(path: Path, sr: int = SR, mono: bool = True, trim: tuple | None = None, empty_ok: bool = False) -> np.ndarray:
     """Any ffmpeg-readable file -> float32. Mono: shape (n,). Otherwise (n, channels)."""
     path = Path(path)
     if not path.exists():
@@ -66,7 +87,7 @@ def decode(path: Path, sr: int = SR, mono: bool = True, trim: tuple | None = Non
     if r.returncode != 0:
         raise AudioError(f"ffmpeg failed on {path}: {r.stderr.decode(errors='replace').strip()}")
     y = np.frombuffer(r.stdout, np.float32)
-    if len(y) == 0:
+    if len(y) == 0 and not empty_ok:
         raise AudioError(f"{path} decoded to zero samples")
     return y.copy() if mono else y.reshape(-1, ch).copy()
 

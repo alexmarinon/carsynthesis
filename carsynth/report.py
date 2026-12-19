@@ -35,6 +35,7 @@ def spectrogram_png_b64(y: np.ndarray, sr: int, fmax: float) -> str:
     x = signal.resample_poly(y.astype(np.float64), 1, dec) if dec > 1 else y.astype(np.float64)
     sr2 = sr / dec
     nper = int(2 ** np.round(np.log2(sr2 * 0.085)))
+    x = np.pad(x, (0, max(0, nper - len(x))))
     hop = max(1, int(np.ceil(len(x) / SPEC_COLUMNS)))
     hop = min(hop, nper // 2)
     f, _, z = signal.stft(x, sr2, nperseg=nper, noverlap=nper - hop, nfft=4 * nper, boundary="zeros", padded=True)

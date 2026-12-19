@@ -63,8 +63,9 @@ def test_steady_material_is_looped_as_it_is(hold):
     assert meta["distinct_cycles"] == res["n_cycles"] and meta["other_direction"] == 0.0
 
 
-@pytest.mark.parametrize("kind", loops.STEADY_KINDS)
+@pytest.mark.parametrize("kind", ["idle", "hold"])
 def test_frame_jitter_does_not_shred_a_steady_clip(hold, kind):
+    assert loops.STEADY_KINDS == ("idle", "hold")
     clip = jittered(hold, kind)
     for load in ("on", "any"):
         res = loops.build_loop([clip], 3000.0, load, dict(HINTS), dict(CFG))
@@ -85,7 +86,7 @@ def test_a_steady_clip_has_no_closed_throttle_material(hold, kind):
 def test_a_wobbling_track_counts_as_held_only_under_a_steady_label():
     t = np.arange(0.0, 3.0, loops.GRID_S)
     dev = np.interp(t, t[::10], 0.01 * np.random.default_rng(1).standard_normal(300))
-    for kind in loops.STEADY_KINDS:
+    for kind in ("idle", "hold"):
         assert loops._direction_mask(dev, "on", kind).all() and not loops._direction_mask(dev, "off", kind).any()
     for kind in ("rev", "sweep", "limiter", "cold_start", "driving", None):
         on, off = (loops._direction_mask(dev, load, kind) for load in ("on", "off"))
@@ -105,6 +106,20 @@ def test_the_falls_of_a_hold_between_levels_are_closed_throttle_material(levels)
             res = loops.build_loop([source], target, "off", dict(HINTS), dict(CFG))
             check(res, target)
             assert res["meta"]["other_direction"] < 0.5
+
+
+@pytest.mark.parametrize("kind", ["idle", "hold"])
+def test_a_swing_too_quick_for_the_longest_span_is_not_filed_as_a_fall(kind):
+    t = np.arange(0.0, 8.0, loops.GRID_S)
+    core = (t > 1.0) & (t < 7.0)
+    for hz, depth in ((1.8, 0.12), (2.0, 0.08), (2.0, 0.12), (2.5, 0.12), (3.0, 0.08), (4.0, 0.12)):
+        dev = depth * np.sin(2 * np.pi * hz * t)
+        rising = core & (np.gradient(dev, loops.GRID_S) > 2 * loops.STEADY_RATE)
+        assert rising.any() and not loops._direction_mask(dev, "off", kind)[rising].any()
+    dev = 0.08 * np.sin(2 * np.pi * 1.0 * t)
+    rate = np.gradient(dev, loops.GRID_S)
+    off = loops._direction_mask(dev, "off", kind)
+    assert off[core & (rate < -2 * loops.STEADY_RATE)].mean() > 0.25 and not off[core & (rate > 0)].any()
 
 
 @pytest.mark.parametrize("kind", ["rev", "sweep", "driving", None])
@@ -221,3 +236,19 @@ def test_source_played_twice_is_counted_once():
     res = loops.build_loop(clips, 3000.0, "on", HINTS, {"min_s": 2.0, "max_s": 4.0})
     assert res["n_cycles"] > 40 and res["meta"]["distinct_cycles"] <= 40 and res["meta"]["source_seconds"] <= 1.6
     assert loops._distinct([(0, 0.0, 2.0), (0, 1.5, 3.0), (1, 0.0, 1.0), (0, 0.0, 2.0)]) == 4.0
+
+
+@pytest.mark.parametrize("engine,seed,target", [("i6", 1, 1800.0), ("i6", 3, 2100.0), ("i4", 3, 2100.0), ("v8_cross", 2, 1700.0)])
+def test_a_loop_split_in_half_reports_exactly_half(engine, seed, target):
+    eng = se.ENGINES[engine]
+    hints = {"cylinders": eng.cylinders, "idle_rpm": eng.idle_rpm, "redline_rpm": eng.redline_rpm}
+    clip = clip_of(se.render_case(engine, "hold", "exhaust", seed=seed), "hold", "hold")
+    meta = loops.build_loop([clip], target, "off", hints, dict(CFG))["meta"]
+    assert meta["other_direction"] == 0.5 and quality.OTHER_DIRECTION_WARN == 0.5
+
+
+def test_the_steadiest_stretch_of_a_long_idle_is_not_played_twice():
+    clip = clip_of(se.render_case("i4", "idle", "engine_bay", seed=2), "idle", "idle")
+    res = loops.build_loop([clip], 840.0, "any", dict(HINTS), {"min_s": 2.0, "max_s": 4.0})
+    assert res["meta"]["planner"] == "runs" and res["meta"]["segments"] == 1
+    assert res["meta"]["distinct_cycles"] == res["n_cycles"]

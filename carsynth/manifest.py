@@ -1,13 +1,16 @@
 """car.yaml: the single description of a car's recordings and the loops wanted from them."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+from anyascii import anyascii
 
 from .position import PRESETS as _PRESETS
 
@@ -23,22 +26,40 @@ LAYOUTS = {
     "rotary2": 2, "rotary3": 3,
 }
 
-POSITION_PATTERNS = {
-    "exhaust": r"\b(exhaust|tail ?pipe|muffler|rear)\b",
-    "interior": r"\b(interior|cabin|inside|cockpit|onboard|in car|drivers? seat)\b",
-    "intake": r"\b(intake|airbox|induction|throttle body)\b",
-    "engine_bay": r"\b(engine ?bay|bonnet|hood|engine)\b",
-    "exterior": r"\b(exterior|outside|walk ?around)\b",
+# Label guessing. A word in *_WORDS names its label wherever it stands. A word in WEAK_* does so only in a name
+# that is otherwise understood (nothing left but numbers and filler): next to words this vocabulary does not
+# know, 'rear', 'start' or 'pull' usually mean something else ('rear bench', 'rolling start', 'pull away').
+POSITION_WORDS = {
+    "exhaust": r"exhausts?|tail ?pipes?|mufflers?",
+    "interior": r"interior|cabin|cockpit|on ?board|back ?seats?|(drivers?( s)?|passengers?|rear) seats?",
+    "intake": r"intake|air ?box|induction|throttle bod(y|ies)",
+    "engine_bay": r"engine ?bay|bonnet|hood",
+    "exterior": r"exterior|walk ?around",
 }
-KIND_PATTERNS = {
-    "cold_start": r"\b(cold ?start|start ?up|starting|start)\b",
-    "limiter": r"\b(limiter|rev limit\w*|bouncing)\b",
-    "sweep": r"\b(sweep\w*|ramp\w*|pull|dyno|slow rev\w*)\b",
-    "hold": r"\b(hold\w*|steady|constant|held)\b",
-    "driving": r"\b(driving|drive|accelerat\w*|fly ?by|pass ?by|lap)\b",
-    "rev": r"\b(rev\w*|blip\w*|throttle)\b",
-    "idle": r"\b(idl\w*|tick ?over)\b",
+WEAK_POSITION_WORDS = {"exhaust": r"rear", "engine_bay": r"engine", "interior": r"inside|in ?car", "exterior": r"outside"}
+KIND_WORDS = {
+    "cold_start": r"(cold|warm|hot) ?starts?|start ?ups?|starting",
+    "limiter": r"rev ?limit(er|ers|ing)?|limiter|bouncing",
+    "sweep": r"sweeps?|sweeping|slow revs?",
+    "hold": r"hold(s|ing)?|held|steady|constant",
+    "driving": r"driving|accelerat(e|es|ing|ion)|(fly|pass|drive) ?bys?",
+    "rev": r"revs?|revving|revved|blips?|blipping",
+    "idle": r"idle|idles|idling|tick(ing)? ?over",
 }
+WEAK_KIND_WORDS = {"cold_start": r"start", "sweep": r"ramps?|pulls?|dyno", "driving": r"drive|laps?"}
+# Phrases in which a vocabulary word means something else; they name nothing and leave the name not understood.
+FAST_IDLE = r"cold|fast|high|choke|warm(ing)? ?up"   # an idle described with one of these sits above the warm idle
+HELD_REVS = r"(hold(s|ing)?|held|steady|constant) revs|revs (hold(s|ing)?|held|steady|constant)"
+SET_ASIDE = r"speed limiter|rev match\w*|idle to|\d+ ?k? revs"
+FILLER = {"the", "a", "an", "at", "then", "after", "and", "with", "from", "of", "to", "on", "in", "mic", "microphone",
+          "take", "rpm", "recording", "sound", "audio", "car", "slow", "quick", "fast", "short", "long", "cold",
+          "warm", "hot"}
+# Of two kinds in one name the earlier one names the clip (a rev that starts at idle is a rev); a name with hold
+# or driving and another kind is left to the user.
+KIND_ORDER = ("cold_start", "limiter", "sweep", "rev", "idle")
+NOT_RECORDINGS = (".txt", ".md", ".pdf", ".jpg", ".jpeg", ".png", ".heic", ".gif", ".yaml", ".yml", ".json", ".csv",
+                  ".doc", ".docx", ".zip")
+ID_MAX = 80                   # clip ids name cache files; a long name in another script would outgrow a file name
 
 
 PRESET_PAIRS = tuple(_PRESETS)
@@ -81,7 +102,7 @@ class Clip:
 
     @property
     def id(self) -> str:
-        return re.sub(r"[^a-z0-9]+", "_", Path(self.file).stem.lower()).strip("_")
+        return _ascii_id(Path(self.file).stem) or "clip_" + hashlib.sha1(self.file.encode()).hexdigest()[:8]
 
     @property
     def start(self) -> float:
@@ -135,16 +156,53 @@ class Manifest:
         return seen
 
 
+def _ascii_id(text: str) -> str:
+    """Lower-case letters and digits of a name, other scripts transliterated, the rest as underscores."""
+    out = re.sub(r"[^a-z0-9]+", "_", anyascii(unicodedata.normalize("NFC", text)).lower()).strip("_")
+    return out if len(out) <= ID_MAX else out[:ID_MAX - 9].rstrip("_") + "_" + hashlib.sha1(out.encode()).hexdigest()[:8]
+
+
 def slugify(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+    return _ascii_id(name) or "car"
+
+
+def _named(text: str, words: dict) -> tuple:
+    """(labels whose words occur in the text, the text without those words). Words are taken in the order of
+    `words`, so 'rev limiter' is a limiter and leaves no rev behind."""
+    found = []
+    for label, pat in words.items():
+        text, n = re.subn(rf"\b({pat})\b", " ", text)
+        if n:
+            found.append(label)
+    return found, text
 
 
 def guess_labels(text: str) -> tuple:
-    """Controlled-vocabulary (position, kind) from a filename or free-text description. None when unsure."""
-    t = re.sub(r"[_\-.']+", " ", text.lower())
-    position = next((p for p, pat in POSITION_PATTERNS.items() if re.search(pat, t)), None)
-    kind = next((k for k, pat in KIND_PATTERNS.items() if re.search(pat, t)), None)
+    """Controlled-vocabulary (position, kind) from a filename or free-text description. None when the text names
+    none, or names two that do not rank (two positions; hold or driving with another kind)."""
+    t = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", unicodedata.normalize("NFC", text))
+    name = re.sub(r"[\W_]+", " ", t.lower())
+    t, aside = re.subn(rf"\b({SET_ASIDE})\b", " ", name)
+    positions, t = _named(t, POSITION_WORDS)
+    kinds, t = _named(t, KIND_WORDS)
+    if "hold" in kinds and "rev" in kinds and re.search(rf"\b({HELD_REVS})\b", name) and len(re.findall(r"\brev", name)) == 1:
+        kinds.remove("rev")            # 'steady revs', 'revs held at 3000': the revs are what is held
+    weak_positions, t = _named(t, WEAK_POSITION_WORDS)
+    weak_kinds, t = _named(t, WEAK_KIND_WORDS)
+    if positions and any(w not in positions and w != "engine_bay" for w in weak_positions):
+        positions = []                 # 'exhaust from inside': a second place word, and no telling which is the microphone
+    elif not aside and all(w in FILLER or w.isdigit() or len(w) == 1 for w in t.split()):
+        positions, kinds = positions or weak_positions, kinds or weak_kinds
+    position = positions[0] if len(positions) == 1 else None
+    ranked = [k for k in KIND_ORDER if k in kinds]
+    kind = kinds[0] if len(kinds) == 1 else ranked[0] if kinds and len(ranked) == len(kinds) else None
     return position, kind
+
+
+def fast_idle_word(text: str) -> str | None:
+    """The word in a file name or description that says an idle is a cold or fast one."""
+    found = re.search(rf"\b({FAST_IDLE})\b", re.sub(r"[\W_]+", " ", text.lower()))
+    return found.group(1) if found else None
 
 
 def _require(d: dict, key: str, where: str):
@@ -159,6 +217,23 @@ def _known(d, keys: tuple, where: str) -> None:
     extra = [str(k) for k in d if k not in keys]
     if extra:
         raise ManifestError(f"{where}: unknown key {extra}; known keys are {', '.join(keys)}")
+
+
+class _UniqueKeys(yaml.SafeLoader):
+    """yaml.safe_load keeps the last of two equal keys without a word; a car.yaml that repeats one is refused."""
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        seen = set()
+        for key_node, _ in node.value:
+            if not isinstance(key_node, yaml.ScalarNode) or key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = (key_node.tag, key_node.value)
+            if key in seen:
+                raise ManifestError(f"car.yaml line {key_node.start_mark.line + 1}: '{key_node.value}' is written twice in "
+                                    "the same block; the earlier one would be ignored")
+            seen.add(key)
+        return node
 
 
 def load(path: Path) -> Manifest:
@@ -177,7 +252,7 @@ def _load(path: Path) -> Manifest:
     if not path.exists():
         raise ManifestError(f"no manifest at {path}")
     try:
-        raw = yaml.safe_load(path.read_text()) or {}
+        raw = yaml.load(path.read_text(), Loader=_UniqueKeys) or {}
     except yaml.YAMLError as e:
         raise ManifestError(f"car.yaml is not valid YAML: {e}") from None
     _known(raw, ("car", "engine", "clips", "output", "derive"), "car.yaml")
@@ -212,7 +287,7 @@ def _load(path: Path) -> Manifest:
         except (TypeError, ValueError):
             raise ManifestError(f"{where}: write trim: [start_s, end_s], rpm_hint: {{min: 2800, max: 3200}} and "
                                 "anchors: [[time_s, rpm], ...]") from None
-        if trim and not (len(trim) == 2 and 0 <= trim[0] < trim[1]):
+        if trim and not (len(trim) == 2 and 0 <= trim[0] < trim[1] and math.isfinite(trim[1])):
             raise ManifestError(f"{where}: trim must be [start_s, end_s]")
         if c.get("rpm_hint") is not None and lo is None and hi is None:
             raise ManifestError(f"{where}: rpm_hint needs min, max or both, e.g. {{min: 2800, max: 3200}}")
@@ -234,7 +309,10 @@ def _load(path: Path) -> Manifest:
     ids = [c.id for c in clips]
     dup = {i for i in ids if ids.count(i) > 1}
     if dup:
-        raise ManifestError(f"clip file names must be unique after normalising: {sorted(dup)}")
+        same = "; ".join(" and ".join(c.file for c in clips if c.id == i) for i in sorted(dup))
+        raise ManifestError(f"clip file names must differ in their letters and digits: {same}")
+    if not any(c.use for c in clips):
+        raise ManifestError("car.yaml lists no recording to use (clips is empty, or every clip has use: false)")
     o = raw.get("output") or {}
     _known(o, ("rpms", "spacing", "step", "semitones", "loads", "positions", "loop_seconds", "sample_rate", "bit_depth",
                "format", "level", "peak_dbfs", "export"), "output")
@@ -320,19 +398,26 @@ output:
 # derive:                 # fill a microphone position that was not recorded across the RPM range
 #   - position: interior
 #     from: exhaust
-#     method: match_eq    # match_eq needs one clip of that position; preset (to interior only) needs none
+#     method: match_eq    # match_eq needs a clip of that position at an RPM the source also has (a warm idle);
+#                         # preset (to interior only) needs none
 """
 
 
-def draft(car_dir: Path, name: str, layout: str, idle: float, redline: float, cylinders: int | None = None) -> str:
-    """Draft manifest text from the files in <car_dir>/raw, guessing labels from file names."""
+def draft(car_dir: Path, name: str, layout: str, idle: float, redline: float, cylinders: int | None = None,
+          files: list | None = None) -> str:
+    """Draft manifest text from `files` (default: every file in <car_dir>/raw that is not a note or a picture by
+    its suffix), guessing labels from file names."""
     car_dir = Path(car_dir)
-    files = sorted(p for p in (car_dir / "raw").glob("*") if p.is_file() and not p.name.startswith("."))
+    if files is None:
+        files = [p for p in (car_dir / "raw").glob("*")
+                 if p.is_file() and not p.name.startswith(".") and p.suffix.lower() not in NOT_RECORDINGS]
+    files = sorted(files)
     lines = []
     for p in files:
         pos, kind = guess_labels(p.stem)
         lines.append(f"  - file: {json.dumps('raw/' + p.name, ensure_ascii=False)}\n    position: {pos or 'TODO'}\n    kind: {kind or 'TODO'}\n"
-                     "    notes: \"\"\n")
+                     + ("    rpm_hint: {min: TODO, max: TODO}      # a cold or fast idle: about 15 % either side of the RPM it sat at\n"
+                        if kind == "idle" and fast_idle_word(p.stem) else "") + "    notes: \"\"\n")
     return TEMPLATE.format(name=json.dumps(name, ensure_ascii=False), slug=slugify(name), layout=layout, layouts=" ".join(sorted(LAYOUTS)),
                            cylinders=cylinders or LAYOUTS.get(layout, "TODO"), idle=int(idle), redline=int(redline),
                            clips="".join(lines) or "  []\n")

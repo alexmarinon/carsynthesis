@@ -193,17 +193,20 @@ def _direction_mask(dev: np.ndarray, load: str, kind: str | None) -> np.ndarray:
     its label, and the jitter of its track is larger than what the engine does in that time. There a
     point takes the trend of the longest span, halving from SMOOTH_SPAN_S, over which a running median
     of the track goes the same way into and out of it; it is held wherever that trend is not a fall,
-    and falls only where the longest span says so.
+    and falls only where the longest span says so and no shorter one sees the track climb through it
+    (a swing faster than the longest span can follow).
     """
     if load not in ("on", "off"):
         return np.ones(len(dev), bool)
     rate = _slopes(dev, SLOPE_SPAN_S)
     if kind not in STEADY_KINDS:
         return rate.min(axis=0) > -STEADY_RATE if load == "on" else rate.max(axis=0) < -STEADY_RATE
+    climbs = np.zeros(len(dev), bool)
     for span in (SMOOTH_SPAN_S / 2 ** k for k in range(int(np.log2(SMOOTH_SPAN_S / SLOPE_SPAN_S)), -1, -1)):
         slow = _slopes(ndimage.median_filter(dev, 2 * int(round(0.5 * span / GRID_S)) + 1, mode="nearest"), span)
         rate = np.where((slow.min(axis=0) > -STEADY_RATE) | (slow.max(axis=0) < -STEADY_RATE), slow, rate)
-    return slow.max(axis=0) < -STEADY_RATE if load == "off" else rate.max(axis=0) >= -STEADY_RATE
+        climbs |= slow.min(axis=0) > STEADY_RATE
+    return (slow.max(axis=0) < -STEADY_RATE) & ~climbs if load == "off" else rate.max(axis=0) >= -STEADY_RATE
 
 
 @dataclass
@@ -372,7 +375,7 @@ def _chain_runs(windows: list[_Window], n_min: int, n_max: int, tol: float) -> l
     chain = [_Segment(first, first.a - first.offset, first.b - first.offset, first.gain)]
     for _ in range(64 * n_max):
         total = sum(s.length for s in chain)
-        if total >= goal:
+        if total >= goal - 1e-6:
             cost, end, start = _join(chain[-1], chain[0].win, tol)
             closed = total + (end - chain[-1].v1) + (chain[0].v0 - start)
             if np.isfinite(cost) and round(closed) >= n_min:
@@ -595,7 +598,7 @@ def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg
     ends = [s.win.track.dev_at(np.array([s.v0, s.v1]) + s.win.offset) for s in chain]
     order = {id(t): i for i, t in enumerate(tracks)}
     used = _distinct([(order[id(s.win.track)], s.v0 + s.win.offset, s.v1 + s.win.offset) for s in chain])
-    other = sum(s.length for s in chain if not s.win.matches) / sum(s.length for s in chain)
+    other = round(sum(s.length for s in chain if not s.win.matches) / sum(s.length for s in chain), 9)
     meta.update(segments=len(chain), windows=len({id(s.win) for s in chain}),
                 source_seconds=float(used * per_cycle / sr),
                 distinct_cycles=int(round(used)), other_direction=float(other),
