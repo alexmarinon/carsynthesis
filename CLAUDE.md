@@ -96,7 +96,7 @@ do not process real recordings until it prints `SELFTEST PASSED`.
      sweep a hint that spans idle to peak fits both readings and changes nothing: add `anchors`.
    - "Two readings of this idle are about equally likely": the loudest repeat of this idle is a high
      harmonic, and only the stated idle chose between two readings 1.2 to 1.5 times apart; a stated idle that
-     is 5-10 % off picks the wrong one. Ask what the recording idled at (a tachometer reading) and set
+     is 10-20 % off picks the wrong one. Ask what the recording idled at (a tachometer reading) and set
      `rpm_hint` about 15 % either side.
    - "the RPM scale of this clip rests on the label": the clip never showed the idle (or redline) its label
      promises, and without that label the tracker would read it at the stated ratio. Ask the user for the

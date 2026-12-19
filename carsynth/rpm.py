@@ -10,7 +10,7 @@ import numpy as np
 from scipy import fft as sfft
 from scipy import ndimage, signal
 
-VERSION = "11"
+VERSION = "12"
 
 SR_A = 12000
 HOP_S = 0.01
@@ -548,7 +548,7 @@ def _warnings(info: dict, hints: dict) -> list:
     if alts and alts[0]["extra_cost"] < AMBIGUOUS_COST and hints.get("kind") == "idle" and not pinned:
         out.append(f"Two readings of this idle are about equally likely: the one shown and x{alts[0]['rpm_factor']:g} of "
                    f"it. Only the stated idle ({float(hints['idle_rpm']):.0f} rpm) decides between them, and one that is "
-                   "5-10 % off can flip the reading. Set rpm_hint: {min, max} about 15 % either side of the RPM this "
+                   "10-20 % off can flip the reading. Set rpm_hint: {min, max} about 15 % either side of the RPM this "
                    "recording idles at.")
     elif alts and alts[0]["extra_cost"] < AMBIGUOUS_COST:
         fix = ("The stated rpm_hint fits both readings; add anchors." if hints.get("rpm_min") or hints.get("rpm_max")
@@ -690,8 +690,8 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
         i = np.flatnonzero(np.isfinite(rpm))
         if kind == "cold_start" and len(i) > 1:
             first = i[:1 + int(round(FIRE_SPIKE_S / HOP_S))]
-            gap = (np.diff(first) - 1) * HOP_S
-            step = np.flatnonzero(np.abs(np.diff(np.log(rpm[first]))) > FIRE_STEP + LINK_RISE * gap)
+            d, gap = np.diff(np.log(rpm[first])), (np.diff(first) - 1) * HOP_S
+            step = np.flatnonzero((d > FIRE_STEP + LINK_RISE * gap) | (d < -FIRE_STEP - LINK_FALL * gap))
             if len(step):
                 rpm[i[0]:first[step[-1]] + 1], conf[i[0]:first[step[-1]] + 1] = np.nan, 0.0
     seen = np.flatnonzero(np.isfinite(rpm))

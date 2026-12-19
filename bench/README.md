@@ -1,7 +1,7 @@
 # Benchmarks
 
 The two hard parts of the pipeline, the RPM tracker and the loop builder, are scored against ground truth.
-The numbers below are for carsynth 0.4.1 (tracker version 11).
+The numbers below are for carsynth 0.4.2 (tracker version 12).
 
 ## The sets
 
@@ -108,7 +108,7 @@ What the label of a clip settles, and what it cannot:
 - The loudest repeat of an idle can be a high harmonic of the firing rate. Two readings 1.2 to 1.5 times
   apart can then both lie near the stated idle, and the stated idle alone decides. Both idle recordings of
   the real car are like that (16 repeats per engine cycle against 12). In a reviewer's runs they were read
-  right with the stated idle within 4 % of the truth, and 1.33 times too fast with it 7 % too high or more.
+  right with the stated idle from 2 % too low to 13 % too high, and 1.33 times too fast with it 21 % too high.
   The tie is reported either way ("Two readings of this idle are about equally likely"), which holds the
   idle loop at B, and an `rpm_hint` on the clip settles it.
 - An anchor or `rpm_hint` that is 10 to 25 % off pulls a clip to a ratio such as 5:4. Two checks catch it:

@@ -50,7 +50,7 @@ on the way up.
 
 | recording | `kind` | what it gives |
 |---|---|---|
-| 10 s of warm idle | `idle` | the idle loop; anchors the RPM scale for the whole car |
+| 10 s of warm idle | `idle` | the idle loop; anchors the RPM scale for the whole car, so say what the tachometer showed |
 | slow rev, 10 s or more from idle to near redline (several add up) | `sweep` | on-throttle loops across the range |
 | let the revs fall from high RPM with the throttle closed, a few times | part of `sweep` / `rev` | off-throttle loops |
 | 3 s steady at a few RPMs | `hold` | the best loops; say what RPM each was held at |
