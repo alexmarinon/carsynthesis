@@ -14,9 +14,9 @@ clips:
     kind: cold_start
     trim: [11.0, 19.5]
     rpm_hint: {min: 600, max: 1900}
-    anchors: [[18.8, 900], [19.4, 865]]
+    anchors: [[18.5, 918], [19.0, 908], [19.4, 865]]
     guide: true
-    notes: "0:10-0:15 cold start. The engine fires at 14.9 s and settles by 19.5 s; the firing line reads 59-61 Hz at 18.8 s."
+    notes: "0:10-0:15 cold start. The engine fires at 14.9 s and settles by 19.5 s. Guide: only the last second, where the firing line reads 60-61 Hz; three readings of the flare before it disagree (peak 1000, 2000 or 4000 rpm), so it is left untracked."
   - file: raw/Mustang_1965_V8_289_-_perfect_exhaust_sound.mp3
     position: exhaust
     kind: idle
@@ -82,7 +82,8 @@ clips:
               [24, 1885], [24.1, 1970], [24.2, 2215], [24.3, 2530], [24.4, 2675], [24.5, 2500], [24.6, 2370],
               [24.7, 2140], [24.8, 2040], [24.9, 1980], [25, 2190], [25.1, 2565], [25.2, 2860]]
     guide: true
-    notes: "0:12-0:25 periodic revs from rear stationary. Guide: a comb search along the revs by an independent analysis, scaled by the idle before them (1025 rpm, firing line at 68 Hz)."
+    use: false
+    notes: "0:12-0:25 periodic revs from rear stationary. Not used: its RPM scale is uncertain by a factor of two. Two independent readings give the curve above (1700-3800 rpm, the spacing of its harmonics taken as the engine cycle), a third gives half of it, and a cut in the video at 11.5 s separates the revs from the idle that could decide. Set use: true to build with it."
   - file: raw/1965_Shelby_GT350_exhaust_sound_on_a_cold_morning.mp3
     position: exhaust
     kind: idle

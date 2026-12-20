@@ -79,9 +79,10 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    is 10-25 % off pulls the whole clip to a wrong ratio. A figure the user remembers roughly ("revved to
    about 6000") is not an anchor; idle before a blip, a tachometer reading or a limiter are.
 
-   `guide: true` turns a clip's `anchors` into its RPM curve: a smooth line through them, level before the
-   first and after the last, decides the engine order frame by frame, and the tracker only refines the RPM
-   around it. It is for recordings the tracker cannot hold even with anchors (audio from videos, rooms and
+   `guide: true` turns a clip's `anchors` into its RPM curve: a smooth line through them decides the engine
+   order frame by frame, and the tracker only refines the RPM around it. Before the first anchor and after
+   the last nothing is tracked (an `idle` or `hold` is on the curve, level beyond its ends, throughout), so
+   a guide can cover just the part of a clip whose RPM is known. It is for recordings the tracker cannot hold even with anchors (audio from videos, rooms and
    exhausts with a strong fixed resonance) whose RPM can be read off the spectrum instead: in a steady
    stretch the spacing of neighbouring harmonics is the engine-cycle frequency (RPM / 120 for a four-stroke),
    and through a rev the firing line (RPM x cylinders / 120 Hz) can be followed frame by frame once a steady

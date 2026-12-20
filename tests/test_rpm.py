@@ -293,6 +293,12 @@ def test_a_guide_decides_the_engine_order_and_the_signal_the_exact_rpm():
     assert abs(np.median(half["rpm"][both] / guided["rpm"][both]) - 0.5) < 0.02        # a guide a whole ratio off is followed
     with pytest.raises(ValueError, match="guide needs anchors"):
         rpm.track(y, SR, dict(hints, guide=True))
+    part = [a for a in truth if 2.0 <= a[0] <= 4.0]                                   # a guide says nothing beyond its ends
+    seen = np.isfinite(rpm.track(y, SR, dict(hints, anchors=part, guide=True))["rpm"])
+    inside = (guided["times"] >= part[0][0] - 0.1) & (guided["times"] <= part[-1][0] + 0.1)
+    assert seen[inside].mean() > 0.8 and not seen[~inside].any()
+    level = rpm.track(y[:3 * SR], SR, dict(hints, kind="hold", anchors=[[1.0, truth[5][1]]], guide=True))
+    assert np.isfinite(level["rpm"]).mean() > 0.5                                     # but a hold is on its curve throughout
 
 
 def test_the_guide_curve_passes_through_its_anchors_without_overshoot_and_is_level_beyond_them():

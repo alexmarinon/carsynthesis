@@ -80,7 +80,7 @@ GUIDE_JUMP = 6.0              # this much, so a slip of the period follower does
 GUIDE_REACH = 0.2             # a frame is dropped where its reading is further from the curve than this many octaves
 GUIDE_DRIFT = 1.0             # plus this many per second away from the nearest anchor (at most one octave more)
 GUIDE_FILL_S = 0.1            # where the period cannot be followed, a frame this near an anchor takes the RPM of the
-GUIDE_FILL_CONF = 0.5         # curve itself, at this confidence
+GUIDE_FILL_CONF = 0.5         # curve itself; every frame this near an anchor has at least this confidence
 ANCHOR_REACH_S = 0.2          # an anchor counts where the engine is tracked within this time of it; the track answers
                               # it with its nearest value there,
 ANCHOR_MISS = 0.08            # and misses it when that is further off than this many octaves
@@ -589,8 +589,8 @@ def _warnings(info: dict, hints: dict) -> list:
 
 
 def guide_curve(times: np.ndarray, anchors: list) -> np.ndarray:
-    """log2 RPM at `times` on the curve through the anchors: smooth and without overshoot between them, level beyond
-    the first and the last."""
+    """log2 RPM at `times` on the curve through the anchors: smooth and without overshoot between them, and level
+    beyond the first and the last (where only an idle or hold is tracked)."""
     pts = {}
     for t, r in sorted(anchors):
         pts.setdefault(float(t), []).append(np.log2(float(r)))
@@ -641,11 +641,12 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
     """RPM against time. hints: cylinders, idle_rpm, redline_rpm, kind and optionally cycle_revs, rpm_min, rpm_max,
     anchors [[time_s, rpm], ...], guide. Returns times, rpm (NaN where the engine is not tracked), confidence, info.
 
-    With guide the anchors are the RPM curve (a smooth line through them in log RPM, level beyond the first and
-    the last). The repeat period is followed as always, and every frame takes a whole number of repeats per engine
-    cycle: near an anchor the one that brings it nearest to the curve, between anchors the one that keeps the RPM
-    continuous (an idle or hold sits at its RPM, so there the curve counts throughout). The curve decides the
-    engine order, the signal the exact RPM."""
+    With guide the anchors are the RPM curve: a smooth line through them in log RPM. The repeat period is followed
+    as always, and every frame takes a whole number of repeats per engine cycle: near an anchor the one that
+    brings it nearest to the curve, between anchors the one that keeps the RPM continuous. The curve decides the
+    engine order, the signal the exact RPM. Before the first anchor and after the last the curve says nothing and
+    nothing is tracked, except in an idle or hold: such a clip sits at its RPM, so the curve, level beyond its
+    ends, counts throughout."""
     _check_hints(hints)
     y = np.asarray(y, np.float64)
     if y.ndim != 1:
@@ -704,9 +705,11 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
     guide = None
     if hints.get("guide"):
         guide = guide_curve(times, anchors)
-        away = np.min(np.abs(times[:, None] - np.array([t for t, _ in anchors])[None, :]), axis=1)
+        at = np.array([t for t, _ in anchors])
+        away = np.min(np.abs(times[:, None] - at[None, :]), axis=1)
+        beyond = (times < at.min() - GUIDE_FILL_S) | (times > at.max() + GUIDE_FILL_S)
         if hints.get("kind") in ("idle", "hold"):
-            away[:] = 0.0                  # a clip that sits at an RPM by its label is on the curve throughout
+            away[:], beyond[:] = 0.0, False        # a clip that sits at an RPM by its label is on the curve throughout
         frame_labels, reach = np.ones(n), np.full(n, GUIDE_REACH)
         for a, b in segs:
             frame_labels[a:b], slack = guide_labels(period[a:b], guide[a:b], away[a:b], labels, rpm_of_period)
@@ -737,11 +740,13 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
                                np.clip((strength[a:b] - SAL_FLOOR) / (SAL_FULL - SAL_FLOOR), 0.0, 1.0))
     faint = strength < SAL_FLOOR
     if guide is not None:
-        faint |= ~(np.abs(np.log2(rpm, where=np.isfinite(rpm), out=np.full(n, np.inf)) - guide) <= reach)
+        faint |= beyond | ~(np.abs(np.log2(rpm, where=np.isfinite(rpm), out=np.full(n, np.inf)) - guide) <= reach)
     rpm[faint], conf[faint] = np.nan, 0.0
     if guide is not None:
-        fill = ~np.isfinite(rpm) & ~off & (away <= GUIDE_FILL_S)
-        rpm[fill], conf[fill] = 2.0 ** guide[fill], GUIDE_FILL_CONF
+        near = ~off & ~beyond & (away <= GUIDE_FILL_S)
+        fill = near & ~np.isfinite(rpm)
+        rpm[fill] = 2.0 ** guide[fill]
+        conf[near] = np.maximum(conf[near], GUIDE_FILL_CONF)       # the anchor vouches for these frames, followed or not
     kind, ok = hints.get("kind"), np.isfinite(rpm)
     if kind in ("idle", "cold_start") and ok.any():
         if kind == "cold_start":
