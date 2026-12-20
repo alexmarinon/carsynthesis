@@ -279,26 +279,35 @@ def test_the_remedy_for_an_ambiguous_order_is_anchors_once_a_range_is_stated():
     assert "add anchors" in rpm._warnings(info, dict(HINTS, kind="rev", rpm_min=800.0, rpm_max=6500.0))[0]
 
 
+V8 = {"cylinders": 8, "layout": "v8_cross", "idle_rpm": float(se.ENGINES["v8_cross"].idle_rpm),
+      "redline_rpm": float(se.ENGINES["v8_cross"].redline_rpm)}
+
+
+def truth_points(r, spacing, scale=1.0):
+    return [[float(t), scale * float(r.rpm[int(t * SR)])] for t in np.arange(0.05, len(r.audio) / SR - 0.05, spacing)
+            if r.state[int(t * SR)] == 2]
+
+
 def test_a_guide_decides_the_engine_order_and_the_signal_the_exact_rpm():
     r = se.render_case("v8_cross", "rev", "exhaust", seed=1)
-    eng = se.ENGINES["v8_cross"]
-    hints = {"cylinders": 8, "layout": "v8_cross", "idle_rpm": float(eng.idle_rpm), "redline_rpm": float(eng.redline_rpm), "kind": "rev"}
     y = r.audio.astype(float)
-    truth = [[float(t), float(r.rpm[int(t * SR)])] for t in np.arange(0.05, len(y) / SR - 0.05, 0.2) if r.state[int(t * SR)] == 2]
-    free, guided = rpm.track(y, SR, hints), rpm.track(y, SR, dict(hints, anchors=truth, guide=True))
+    free = rpm.track(y, SR, dict(V8, kind="rev"))
+    guided = rpm.track(y, SR, dict(V8, kind="rev", anchors=truth_points(r, 0.2, scale=1.03), guide=True))    # a guide 3 % high
     assert wrong_pct(free, r) > 15.0 and wrong_pct(guided, r) < 3.0
     assert guided["info"]["guided"] and not guided["info"]["warnings"] and np.isfinite(guided["rpm"]).mean() > 0.8
-    half = rpm.track(y, SR, dict(hints, anchors=[[t, v / 2] for t, v in truth], guide=True))
-    both = np.isfinite(half["rpm"]) & np.isfinite(guided["rpm"])
+    idx = np.clip((guided["times"] * SR).astype(int), 0, len(r.rpm) - 1)
+    own = np.isfinite(guided["rpm"]) & ~guided["filled"] & (r.state[idx] == 2)
+    curve = 2.0 ** rpm.guide_curve(guided["times"], truth_points(r, 0.2, scale=1.03))
+    assert np.median(np.abs(guided["rpm"][own] / r.rpm[idx][own] - 1)) < 0.25 * np.median(np.abs(curve[own] / r.rpm[idx][own] - 1))
+    half = rpm.track(y, SR, dict(V8, kind="rev", anchors=truth_points(r, 0.2, scale=0.5), guide=True))
+    both = np.isfinite(half["rpm"]) & own
     assert abs(np.median(half["rpm"][both] / guided["rpm"][both]) - 0.5) < 0.02        # a guide a whole ratio off is followed
     with pytest.raises(ValueError, match="guide needs anchors"):
-        rpm.track(y, SR, dict(hints, guide=True))
-    part = [a for a in truth if 2.0 <= a[0] <= 4.0]                                   # a guide says nothing beyond its ends
-    seen = np.isfinite(rpm.track(y, SR, dict(hints, anchors=part, guide=True))["rpm"])
+        rpm.track(y, SR, dict(V8, kind="rev", guide=True))
+    part = [a for a in truth_points(r, 0.2) if 2.0 <= a[0] <= 4.0]                    # a guide says nothing beyond its ends
+    seen = np.isfinite(rpm.track(y, SR, dict(V8, kind="rev", anchors=part, guide=True))["rpm"])
     inside = (guided["times"] >= part[0][0] - 0.1) & (guided["times"] <= part[-1][0] + 0.1)
     assert seen[inside].mean() > 0.8 and not seen[~inside].any()
-    level = rpm.track(y[:3 * SR], SR, dict(hints, kind="hold", anchors=[[1.0, truth[5][1]]], guide=True))
-    assert np.isfinite(level["rpm"]).mean() > 0.5                                     # but a hold is on its curve throughout
 
 
 def test_the_guide_curve_passes_through_its_anchors_without_overshoot_and_is_level_beyond_them():
@@ -310,12 +319,41 @@ def test_the_guide_curve_passes_through_its_anchors_without_overshoot_and_is_lev
     assert np.allclose(2 ** rpm.guide_curve(t, [[3.0, 900]]), 900)
 
 
-def test_a_guided_clip_takes_the_curve_where_the_period_cannot_be_followed_but_not_where_the_engine_is_off():
-    r = se.render_case("i4", "cold_start", "exhaust", seed=1)
+def test_a_guided_clip_takes_the_curve_only_between_frames_in_which_the_engine_was_followed():
+    r = se.render_steady("i4", 3000.0, 0.5, "exhaust", dur=6.0)
     y = r.audio.astype(float)
-    truth = [[float(t), float(r.rpm[int(t * SR)])] for t in np.arange(0.05, len(y) / SR - 0.05, 0.2) if r.state[int(t * SR)] == 2]
-    res = rpm.track(y, SR, dict(HINTS, kind="cold_start", anchors=truth, guide=True))
+    rng = np.random.default_rng(3)
+    y[2 * SR:3 * SR] += 8.0 * rng.standard_normal(SR) * np.sqrt(np.mean(y ** 2))      # a second the follower cannot hold
+    y[5 * SR:] = 0.3 * rng.standard_normal(SR) * np.sqrt(np.mean(y[:SR] ** 2))        # and a last second with no engine
+    hints = dict(HINTS, kind="hold", anchors=[[1.0, 3000.0]], guide=True)
+    res = rpm.track(y, SR, hints)
+    t = res["times"]
+    buried, gone = (t > 2.2) & (t < 2.8), t > 5.2
+    assert res["filled"][buried].mean() > 0.5 and np.allclose(res["rpm"][res["filled"]], 3000.0)
+    assert np.all(res["confidence"][res["filled"]] == rpm.GUIDE_FILL_CONF) and rpm.GUIDE_FILL_CONF < 0.5
+    assert not np.isfinite(res["rpm"][gone]).any() and not res["filled"][gone].any()
+    noise = rpm.track(0.1 * rng.standard_normal(4 * SR), SR, hints)
+    assert not np.isfinite(noise["rpm"]).any() and not noise["filled"].any()
+
+
+def test_a_guided_hold_that_steps_between_levels_is_not_forced_onto_the_line_between_its_anchors():
+    r = se.render_case("i4", "hold", "exhaust", seed=1)
+    y = r.audio.astype(float)
+    res = rpm.track(y, SR, dict(HINTS, kind="hold", anchors=truth_points(r, 1.0), guide=True))
+    assert wrong_pct(res, r) < 5.0 and np.isfinite(res["rpm"]).mean() > 0.9
+
+
+def test_an_anchor_outside_a_guided_hold_still_counts_as_used_and_no_steady_clip_warning_is_given(steady):
+    res = rpm.track(steady.audio.astype(float), SR, dict(HINTS, kind="hold", anchors=[[30.0, 3000.0]], guide=True))
+    assert abs(np.nanmedian(res["rpm"]) / 3000.0 - 1.0) < 0.02
+    assert res["info"]["anchors_used"] == [[30.0, 3000.0]] and not res["info"]["anchors_unused"]
+    assert not res["info"]["warnings"]
+
+
+def test_a_guided_cold_start_is_not_tracked_before_the_engine_fires():
+    r = se.render_case("i4", "cold_start", "exhaust", seed=1)
+    res = rpm.track(r.audio.astype(float), SR, dict(HINTS, kind="cold_start", anchors=truth_points(r, 0.2), guide=True))
     idx = np.clip((res["times"] * SR).astype(int), 0, len(r.rpm) - 1)
     run = r.state[idx] == 2
-    assert np.isfinite(res["rpm"][run]).mean() > 0.95 and not np.isfinite(res["rpm"][~run]).any()
+    assert np.isfinite(res["rpm"][run]).mean() > 0.9 and not np.isfinite(res["rpm"][~run]).any()
     assert wrong_pct(res, r) < 2.0

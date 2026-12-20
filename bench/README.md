@@ -1,7 +1,7 @@
 # Benchmarks
 
 The two hard parts of the pipeline, the RPM tracker and the loop builder, are scored against ground truth.
-The numbers below are for carsynth 0.4.2 (tracker version 12).
+The numbers below are for carsynth 0.5.1 (tracker version 14).
 
 ## The sets
 
@@ -26,6 +26,7 @@ python eval_loops.py carsynth.loops:build_loop                  # add --set held
 python eval_real.py tracker carsynth.rpm:track                  # add --hint --anchors 5
 python eval_real.py loops carsynth.loops:build_loop             # add --tracks carsynth.rpm:track
 python real_car.py --tier rich                                  # or --tier poor; add --anchors 5
+python eval_guide.py carsynth.rpm:track                         # guide mode against the truth; add --set heldout
 ```
 
 Results go to `bench/_results/` (not tracked). `--tracks truth` (the default) gives the builder the true RPM,
@@ -117,6 +118,30 @@ What the label of a clip settles, and what it cannot:
 - A wrong cylinder count is not reliably detected. A V6 described as a four is read at 0.75 times the truth
   in some clips and 1.5 times in others; an in-line four described as a six is read 1.33 times too high in
   every clip, consistently, and nothing in the sound says so.
+
+### A guide in place of the tracker's reading
+
+With `guide: true` a clip's anchors are its RPM curve: near an anchor the reading nearest the curve is taken,
+between anchors the one that keeps the RPM continuous, and the period follower supplies the exact value.
+`eval_guide.py` gives every rev and sweep of a set its true RPM as guide, at a spacing, and counts the running
+frames that are tracked over 4 % off the truth.
+
+| set | clips | | no guide | a point every 0.1 s | 0.2 s | 0.3 s | 0.5 s | 1 s |
+|---|---|---|---|---|---|---|---|---|
+| dev | 17 | tracked wrong, mean (worst clip) | 7.2 % (49 %) | 0.1 % (0 %) | 0.1 % (0 %) | 0.8 % (2 %) | 0.9 % (6 %) | 2.0 % (9 %) |
+| | | tracked at all | 98 % | 100 % | 97 % | 95 % | 90 % | 81 % |
+| held-out | 16 | tracked wrong, mean (worst clip) | 9.2 % (67 %) | 0.1 % (2 %) | 0.1 % (2 %) | 0.4 % (2 %) | 0.3 % (2 %) | 0.6 % (7 %) |
+| | | tracked at all | 96 % | 100 % | 98 % | 94 % | 91 % | 81 % |
+
+"Tracked at all" counts the frames in which the engine itself was followed plus those, near an anchor and
+between followed frames, that took the RPM of the curve. With sparse points fewer frames are tracked because
+a reading far from the curve is dropped.
+The figures hold for a guide that is right. One that is a whole ratio off is followed just the same, which is
+why a guided clip is held at grade B until its overlay has been checked, and on real audio the guide has to
+come from reading the spectrum. `cars/mustang_289` shows how that can go wrong: three careful readings of its
+rev recording, from the same spectra, differed by factors of 1.33 and 2.67, because a fixed resonance near
+120 Hz carries whichever harmonic passes through it. What settled it was following the firing line without a
+break from an idle whose RPM was certain (its harmonics 6.7 Hz apart) up into the revs.
 
 ## Loop builder
 

@@ -135,7 +135,6 @@ class Output:
     level: str = "smooth"
     peak_dbfs: float = -1.0
     presets: tuple = ()
-    extend: bool = False
 
 
 @dataclass
@@ -297,7 +296,7 @@ def _load(path: Path) -> Manifest:
         except (TypeError, ValueError):
             raise ManifestError(f"{where}: write trim: [start_s, end_s], rpm_hint: {{min: 2800, max: 3200}} and "
                                 "anchors: [[time_s, rpm], ...]") from None
-        if trim and not (len(trim) == 2 and 0 <= trim[0] < trim[1] and math.isfinite(trim[1])):
+        if trim is not None and not (len(trim) == 2 and 0 <= trim[0] < trim[1] and math.isfinite(trim[1])):
             raise ManifestError(f"{where}: trim must be [start_s, end_s]")
         if c.get("rpm_hint") is not None and lo is None and hi is None:
             raise ManifestError(f"{where}: rpm_hint needs min, max or both, e.g. {{min: 2800, max: 3200}}")
@@ -343,7 +342,7 @@ def _load(path: Path) -> Manifest:
         raise ManifestError("car.yaml lists no recording to use (clips is empty, or every clip has use: false)")
     o = raw.get("output") or {}
     _known(o, ("rpms", "spacing", "step", "semitones", "loads", "positions", "loop_seconds", "sample_rate", "bit_depth",
-               "format", "level", "peak_dbfs", "export", "extend"), "output")
+               "format", "level", "peak_dbfs", "export"), "output")
     loop_s = o.get("loop_seconds", [2.0, 4.0])
     loads = o.get("loads", LOADS)
     loads = tuple({True: "on", False: "off"}.get(v, v) if isinstance(v, bool) else str(v)
@@ -361,9 +360,7 @@ def _load(path: Path) -> Manifest:
                  positions=wanted, sample_rate=int(o.get("sample_rate", 48000)),
                  bit_depth=int(o.get("bit_depth", 24)), format=str(o.get("format", "wav")).lower(),
                  min_s=float(loop_s[0]), max_s=float(loop_s[1]), level=str(o.get("level", "smooth")),
-                 peak_dbfs=float(o.get("peak_dbfs", -1.0)), extend=o.get("extend", False))
-    if not isinstance(out.extend, bool):
-        raise ManifestError("output.extend must be true or false")
+                 peak_dbfs=float(o.get("peak_dbfs", -1.0)))
     if out.level not in LEVEL_MODES:
         raise ManifestError(f"output.level '{out.level}' not in {LEVEL_MODES}")
     if out.bit_depth not in (16, 24, 32) or out.format not in ("wav", "flac"):
@@ -424,7 +421,6 @@ output:
   format: wav
   level: smooth           # smooth | natural | equal
   # export: [beamng]      # extra packages next to the plain loops: beamng | sfz | source
-  # extend: true          # also build loops above the highest recorded RPM, up to the redline, from the top loop
 
 # derive:                 # fill a microphone position that was not recorded across the RPM range
 #   - position: interior

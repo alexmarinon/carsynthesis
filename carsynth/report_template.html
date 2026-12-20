@@ -635,7 +635,7 @@ const clipHosts = [];
     const box = el("div", { class: "clip" });
     box.append(el("h3", {}, `${clip.file} · ${posLabel(clip.position)} · ${clip.kind.replace(/_/g, " ")}`));
     const range = clip.rpm_min === null ? "no running engine found" : `${fmt(clip.rpm_min)}–${fmt(clip.rpm_max)} rpm`;
-    box.append(el("p", { class: "sub" }, `${fmt(clip.duration, 1)} s · tracked ${fmt(clip.voiced_pct)} % of the clip · ${range} · mean confidence ${fmt(clip.mean_conf, 2)}`));
+    box.append(el("p", { class: "sub" }, `${fmt(clip.duration, 1)} s · tracked ${fmt(clip.voiced_pct)} % of the clip${clip.guide_pct >= 1 ? ` (${fmt(clip.guide_pct)} % of the clip taken from the guide)` : ""} · ${range} · mean confidence ${fmt(clip.mean_conf, 2)}`));
     const host = el("div");
     box.append(host);
     if (clip.warnings && clip.warnings.length) {

@@ -13,7 +13,7 @@ clips:
     position: exhaust
     kind: cold_start
     trim: [11.0, 19.5]
-    rpm_hint: {min: 600, max: 1900}
+    rpm_hint: {min: 780, max: 1100}
     anchors: [[18.5, 918], [19.0, 908], [19.4, 865]]
     guide: true
     notes: "0:10-0:15 cold start. The engine fires at 14.9 s and settles by 19.5 s. Guide: only the last second, where the firing line reads 60-61 Hz; three readings of the flare before it disagree (peak 1000, 2000 or 4000 rpm), so it is left untracked."
@@ -34,23 +34,23 @@ clips:
   - file: raw/Mustang_1965_V8_289_-_perfect_exhaust_sound.mp3
     position: exhaust
     kind: driving
-    trim: [26.6, 30.1]
+    trim: [26.6, 30.0]
     rpm_hint: {min: 1300, max: 1900}
-    anchors: [[27.2, 1564], [28.2, 1644], [28.9, 1681], [29.7, 1700]]
+    anchors: [[27.0, 1565], [27.6, 1585], [28.1, 1600], [29.3, 1663]]
     guide: true
-    notes: "0:26-0:30 constant acceleration into distance from behind"
+    notes: "0:26-0:30 constant acceleration into distance from behind. Trimmed to where the engine has pulled up from idle and before the throttle is lifted at 30.2 s. Guide: harmonics 13-14 Hz apart and the firing line at 104-112 Hz; three independent readings agree."
   - file: raw/Mustang_1965_V8_289_in_action.mp3
     position: exterior
-    kind: hold
+    kind: driving
     trim: [0.1, 5.0]
-    rpm_hint: {min: 600, max: 820}
-    notes: "0:00-0:05 low speed fly by: firing line at 46-50 Hz throughout, so a steady 700 rpm or so"
+    rpm_hint: {min: 560, max: 830}
+    notes: "0:00-0:05 low speed fly by: the firing line falls from 49 to 40 Hz and steps back to 48 Hz at 3.5 s, so 600-740 rpm"
   - file: raw/Mustang_1965_V8_289_in_action.mp3
     position: exterior
     kind: hold
     trim: [10.0, 15.0]
     rpm_hint: {min: 600, max: 820}
-    notes: "0:10-0:15 low speed from side"
+    notes: "0:10-0:15 low speed from side: firing line at 46 Hz until 13.2 s, then falling to 41 Hz, so about 690 rpm"
   - file: raw/Mustang_1965_289_V8_bretagne.mp3
     position: exterior
     kind: idle
@@ -60,27 +60,27 @@ clips:
   - file: raw/Mustang_1965_289_V8_bretagne.mp3
     position: exhaust
     kind: rev
-    trim: [12.0, 25.3]
+    trim: [12.2, 25.0]
     rpm_hint: {min: 1500, max: 4200}
-    anchors: [[12.1, 1955], [12.2, 2165], [12.3, 2330], [12.4, 2465], [12.5, 2410], [12.6, 2290], [12.7, 2165],
-              [12.8, 2045], [12.9, 1930], [13, 1825], [13.1, 1735], [13.2, 1705], [13.3, 1745], [13.4, 1865],
-              [13.5, 2030], [13.6, 2205], [13.7, 2400], [13.8, 2630], [13.9, 2850], [14, 3045], [14.1, 3250],
-              [14.2, 3370], [14.3, 3355], [14.4, 3130], [14.5, 3095], [14.6, 2825], [14.7, 2600], [14.8, 2500],
-              [14.9, 2320], [15, 2235], [15.1, 2210], [15.2, 2295], [15.3, 2490], [15.4, 2735], [15.5, 2945],
-              [15.6, 3130], [15.7, 3370], [15.8, 3585], [15.9, 3740], [16, 3730], [16.1, 3555], [16.2, 3425],
-              [16.3, 3145], [16.4, 2985], [16.5, 2825], [16.6, 2640], [16.7, 2490], [16.8, 2490], [16.9, 2625],
-              [17, 2905], [17.1, 3165], [17.2, 3445], [17.3, 3595], [17.4, 3685], [17.5, 3460], [17.6, 3330],
-              [17.7, 3070], [17.8, 3000], [17.9, 2735], [18, 2550], [18.1, 2425], [18.2, 2400], [18.3, 2440],
-              [18.4, 2535], [18.5, 2660], [18.6, 2755], [18.7, 2870], [18.8, 2965], [18.9, 3045], [19, 3110],
-              [19.1, 3120], [19.2, 3025], [19.3, 2860], [19.4, 2715], [19.5, 2540], [19.6, 2405], [19.7, 2255],
-              [19.8, 2140], [19.9, 2095], [20, 2530], [20.1, 3045], [20.2, 2990], [20.3, 2665], [20.4, 2530],
-              [20.5, 2570], [20.6, 2565], [20.7, 2845], [20.8, 2745], [20.9, 2580], [21, 2455], [21.1, 2245],
-              [21.2, 2195], [21.3, 2100], [21.4, 2320], [21.5, 2670], [21.6, 2685], [21.7, 2490], [21.8, 2330],
-              [21.9, 2160], [22, 2085], [22.1, 1980], [22.2, 2060], [22.3, 2315], [22.4, 2640], [22.5, 2640],
-              [22.6, 2555], [22.7, 2380], [22.8, 2250], [22.9, 2140], [23, 2030], [23.1, 2155], [23.2, 2425],
-              [23.3, 2695], [23.4, 2720], [23.5, 2540], [23.6, 2395], [23.7, 2205], [23.8, 2140], [23.9, 2020],
-              [24, 1885], [24.1, 1970], [24.2, 2215], [24.3, 2530], [24.4, 2675], [24.5, 2500], [24.6, 2370],
-              [24.7, 2140], [24.8, 2040], [24.9, 1980], [25, 2190], [25.1, 2565], [25.2, 2860]]
+    anchors: [[12.3, 2330], [12.4, 2465], [12.5, 2410], [12.6, 2290], [12.7, 2165], [12.8, 2045], [12.9, 1930],
+              [13, 1825], [13.1, 1735], [13.2, 1705], [13.3, 1745], [13.4, 1865], [13.5, 2030], [13.6, 2205],
+              [13.7, 2400], [13.8, 2630], [13.9, 2850], [14, 3045], [14.1, 3250], [14.2, 3370], [14.3, 3355],
+              [14.4, 3130], [14.5, 3095], [14.6, 2825], [14.7, 2600], [14.8, 2500], [14.9, 2320], [15, 2235],
+              [15.1, 2210], [15.2, 2295], [15.3, 2490], [15.4, 2735], [15.5, 2945], [15.6, 3130], [15.7, 3370],
+              [15.8, 3585], [15.9, 3740], [16, 3730], [16.1, 3555], [16.2, 3425], [16.3, 3145], [16.4, 2985],
+              [16.5, 2825], [16.6, 2640], [16.7, 2490], [16.8, 2490], [16.9, 2625], [17, 2905], [17.1, 3165],
+              [17.2, 3445], [17.3, 3595], [17.4, 3685], [17.5, 3460], [17.6, 3330], [17.7, 3070], [17.8, 3000],
+              [17.9, 2735], [18, 2550], [18.1, 2425], [18.2, 2400], [18.3, 2440], [18.4, 2535], [18.5, 2660],
+              [18.6, 2755], [18.7, 2870], [18.8, 2965], [18.9, 3045], [19, 3110], [19.1, 3120], [19.2, 3025],
+              [19.3, 2860], [19.4, 2715], [19.5, 2540], [19.6, 2405], [19.7, 2255], [19.8, 2140], [19.9, 2095],
+              [20, 2530], [20.1, 3045], [20.2, 2990], [20.3, 2665], [20.4, 2530], [20.5, 2570], [20.6, 2565],
+              [20.7, 2845], [20.8, 2745], [20.9, 2580], [21, 2455], [21.1, 2245], [21.2, 2195], [21.3, 2100],
+              [21.4, 2320], [21.5, 2670], [21.6, 2685], [21.7, 2490], [21.8, 2330], [21.9, 2160], [22, 2085],
+              [22.1, 1980], [22.2, 2060], [22.3, 2315], [22.4, 2640], [22.5, 2640], [22.6, 2555], [22.7, 2380],
+              [22.8, 2250], [22.9, 2140], [23, 2030], [23.1, 2155], [23.2, 2425], [23.3, 2695], [23.4, 2720],
+              [23.5, 2540], [23.6, 2395], [23.7, 2205], [23.8, 2140], [23.9, 2020], [24, 1885], [24.1, 1970],
+              [24.2, 2215], [24.3, 2530], [24.4, 2675], [24.5, 2500], [24.6, 2370], [24.7, 2140], [24.8, 2040],
+              [24.9, 1980]]
     guide: true
     notes: "0:12-0:25 periodic revs from rear stationary. Its RPM scale is uncertain by a factor of two: two independent readings give the curve above (1700-3800 rpm, the spacing of its harmonics taken as the engine cycle), a third gives half of it, and a cut in the video at 11.5 s separates the revs from the idle that could decide. Used at the user's request, 2026-12-20."
   - file: raw/1965_Shelby_GT350_exhaust_sound_on_a_cold_morning.mp3
@@ -90,7 +90,7 @@ clips:
     rpm_hint: {min: 600, max: 810}
     anchors: [[1.0, 700], [6.0, 700]]
     guide: true
-    notes: "0:00-0:10 idle from rear: about 700 rpm, loping (firing line at 47 Hz, harmonics 5.9 Hz apart). A burst of noise at 7.0-7.6 s is cut."
+    notes: "0:00-0:10 idle from rear: about 700 rpm, loping (firing line at 47 Hz, harmonics 5.9 Hz apart). Only 0.2-6.9 s is used: a burst of noise at 7.0-7.6 s and the rest up to 0:10 are left out."
   - file: raw/Ford_Mustang_1965_V8_sound.mp3
     position: exhaust
     kind: idle
@@ -136,7 +136,7 @@ clips:
     notes: "not described by the user: the idle the revs come down to, about 985 rpm (harmonics 8.2 Hz apart)"
 
 output:
-  rpms: [750, 1000, 1250, 1500, 1750, 2000, 2250, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000]
+  rpms: [750, 1250, 1500, 1750, 2000, 2250, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000]
   loads: ["on", "off"]
   loop_seconds: [2.0, 4.0]
   sample_rate: 48000

@@ -253,21 +253,3 @@ def test_the_steadiest_stretch_of_a_long_idle_is_not_played_twice():
     assert res["meta"]["planner"] == "runs" and res["meta"]["segments"] == 1
     assert res["meta"]["distinct_cycles"] == res["n_cycles"]
 
-
-def test_a_loop_extended_to_a_higher_rpm_has_that_pitch_whole_cycles_and_part_of_its_old_tone(hold):
-    src = loops.build_loop([hold], 3000.0, "on", HINTS, CFG)
-    audio, cycles = loops.extend_loop(src["audio"], SR, src["n_cycles"], 3000.0, 6000.0, min_s=2.0)
-    assert len(audio) == round(cycles * 120.0 / 6000.0 * SR) and len(audio) >= 2.0 * SR and cycles % src["n_cycles"] == 0
-    m = quality.measure(audio, SR, 6000.0, cycles)
-    assert abs(m["rpm_err_pct"]) < 0.1 and m["seam"] < quality.SEAM_WARN
-    assert np.isclose(np.sqrt(np.mean(audio ** 2)), np.sqrt(np.mean(np.asarray(src["audio"], float) ** 2)), rtol=1e-6)
-
-    def tone(x):
-        f, e = loops._envelope_db(np.asarray(x, float), SR)
-        e = np.interp(np.geomspace(60.0, 8000.0, 60), f, e)
-        return e - e.mean()
-
-    from scipy import signal
-    faster = signal.resample(np.asarray(src["audio"], float), len(src["audio"]) // 2)
-    far = np.sqrt(np.mean((tone(faster) - tone(src["audio"])) ** 2))
-    assert 0.4 * far < np.sqrt(np.mean((tone(audio) - tone(src["audio"])) ** 2)) < 0.9 * far     # nearer its old tone than sped up

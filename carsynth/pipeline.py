@@ -25,7 +25,6 @@ JUMP_LOG = 0.25
 HINT_SLACK = 0.07             # octaves a track may leave rpm_hint by, as in the tracker's own range cost
 PLATEAU_S = 1.0
 PLATEAU_BAND = 0.03
-EXTEND_MAX = 3.0              # a loop is extended to at most this many times its RPM, the range the benchmark covers
 MIN_TRACKED = 20              # tracked frames below which a clip says nothing about its RPM
 SPAN_GAP_S = 0.2              # low-confidence spans closer than this are listed as one
 HINT_PINS = 1.4               # an rpm_hint whose max is under this many times its min (with HINT_SLACK either side,
@@ -44,6 +43,13 @@ class Tracked:
     warnings: list = field(default_factory=list)
     doubts: list = field(default_factory=list)
     masks: dict = field(default_factory=dict, repr=False)
+    filled: np.ndarray | None = None        # frames of a guided clip that carry the guide's RPM, not a followed one
+
+    @property
+    def followed(self) -> np.ndarray:
+        """Frames in which the tracker followed the engine itself."""
+        ok = np.isfinite(self.rpm)
+        return ok if self.filled is None else ok & ~self.filled
 
     @property
     def hop(self) -> float:
@@ -71,7 +77,6 @@ class Loop:
     unchecked: list = field(default_factory=list)
     other_direction: float | None = None
     distinct_cycles: int | None = None
-    extended_from: float | None = None
 
 
 @dataclass
@@ -135,11 +140,12 @@ def track_clip(man: Manifest, clip: Clip, use_cache: bool = True) -> Tracked:
     cache = work / f"{clip.id}.{_cache_key(man, clip, hints)}.npz"
     if use_cache and cache.exists():
         z = np.load(cache)
-        times, rpm, conf = z["times"], z["rpm"], z["conf"]
+        times, rpm, conf, filled = z["times"], z["rpm"], z["conf"], z["filled"]
         notes, remarks = json.loads(str(z["notes"])), json.loads(str(z["remarks"]))
     else:
         res = rpm_tracker.track(y, SR, hints)
         times, rpm, conf = (np.asarray(res[k], float) for k in ("times", "rpm", "confidence"))
+        filled = np.asarray(res.get("filled", np.zeros(len(rpm))), bool)
         info = res.get("info", {})
         notes = list(info.get("warnings", []))
         for t, r in info.get("anchors_unused", []):
@@ -160,8 +166,8 @@ def track_clip(man: Manifest, clip: Clip, use_cache: bool = True) -> Tracked:
         work.mkdir(exist_ok=True)
         for old in work.glob(f"{clip.id}.*.npz"):
             old.unlink()
-        np.savez(cache, times=times, rpm=rpm, conf=conf, notes=json.dumps(notes), remarks=json.dumps(remarks))
-    tr = Tracked(clip, y, times, rpm, conf, probed)
+        np.savez(cache, times=times, rpm=rpm, conf=conf, filled=filled, notes=json.dumps(notes), remarks=json.dumps(remarks))
+    tr = Tracked(clip, y, times, rpm, conf, probed, filled=filled)
     tr.warnings, doubts = clip_warnings(man, tr)
     tr.doubts = doubts + notes
     tr.warnings += notes + remarks
@@ -181,12 +187,16 @@ def clip_warnings(man: Manifest, tr: Tracked) -> tuple:
         w.append("The recording is clipped; loud passages will sound harsh in the loops.")
     if tr.info.get("bit_rate") and tr.info["codec"] == "mp3" and tr.info["bit_rate"] < 96000:
         w.append(f"Low mp3 bitrate ({tr.info['bit_rate'] // 1000} kbps); high frequencies are already degraded.")
-    if tr.clip.guide:
-        doubt.append("The RPM of this clip follows the anchors in car.yaml (guide: true): they decide the engine order, "
-                     "the tracker only refines the RPM between them. A guide that is a whole ratio off gives loops at a "
-                     "wrong RPM, so compare the line with the spectrogram before trusting them.")
     ok = np.isfinite(tr.rpm)
-    if ok.mean() < 0.2:
+    if tr.clip.guide:
+        taken = 100.0 * float((ok & ~tr.followed).sum()) / max(1, int(ok.sum()))
+        doubt.append("The RPM of this clip follows the anchors in car.yaml (guide: true): they decide the engine order, "
+                     "the tracker only refines the RPM between them"
+                     + (f", and {taken:.0f} % of what is tracked is the curve through the anchors itself, where the "
+                        "engine could not be followed" if taken >= 1 else "")
+                     + ". A guide that is a whole ratio off gives loops at a wrong RPM, so compare the line with the "
+                       "spectrogram before trusting them.")
+    if tr.followed.mean() < 0.2:
         w.append("The engine was tracked in under 20 % of the clip. Check the labels, or add rpm_hint / anchors.")
         if ok.sum() < MIN_TRACKED:
             return w + doubt, doubt
@@ -198,7 +208,7 @@ def clip_warnings(man: Manifest, tr: Tracked) -> tuple:
                          f"near {med:.0f} rpm (a cold or fast idle), say so on the clip with rpm_hint: {{min, max}} about "
                          "15 % either side of it. Otherwise a factor near 2 or 1.5 means the tracker locked onto the "
                          "wrong engine order.")
-        word = fast_idle_word(tr.clip.notes if tr.clip.shared else f"{Path(tr.clip.file).stem} {tr.clip.notes}")
+        word = fast_idle_word(f"{Path(tr.clip.file).stem} {tr.clip.notes}")
         if word and not doubt and not (tr.clip.rpm_min or tr.clip.rpm_max):
             doubt.append(f"The description of this idle says '{word}', and no rpm_hint states what it sat at: it was read "
                          f"as an idle near {eng.idle_rpm:.0f} rpm, and a cold or fast idle read that way shows half its "
@@ -350,7 +360,7 @@ def plan_targets(man: Manifest, tracked: list) -> tuple:
         return idle, [r for r in rp if r > idle * 1.1], notes
     tops = [np.percentile(t.rpm[np.isfinite(t.rpm)], 99.5) for t in tracked if np.isfinite(t.rpm).sum() > 20]
     top = min(max(tops) if tops else idle, man.engine.redline_rpm * 1.02)
-    limit = man.engine.redline_rpm if out.extend else top * (1 + REACH)
+    limit = top * (1 + REACH)
     if out.spacing == "geometric":
         q = 2.0 ** (out.semitones / 12.0)
         n = int(np.floor(np.log(limit / idle) / np.log(q)))
@@ -424,29 +434,6 @@ def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets:
                      f"{' or '.join(f'{r:,.0f}' for r in idles)} rpm; see the warnings on that recording.")
         log(f"  WARNING {notes[-1]}")
     return out, notes
-
-
-def extend_position(man: Manifest, pos: str, loops: list, targets: list) -> tuple:
-    """(loops above the highest recorded one of each throttle state, made from it; notes on what was not built)."""
-    made, notes = [], []
-    for load in man.output.loads:
-        mine = [lp for lp in loops if lp.position == pos and lp.load == load]
-        if not mine:
-            continue
-        top = max(mine, key=lambda lp: lp.rpm)
-        idles = [lp.rpm for lp in loops if lp.position == pos and lp.load == "any"]
-        above = [r for r in _clear_of(targets, idles) if r > top.rpm * (1 + REACH)]
-        for r in (r for r in above if r <= top.rpm * EXTEND_MAX):
-            audio, cycles = loop_builder.extend_loop(top.audio, SR, top.n_cycles, top.rpm, r, man.output.min_s, man.engine.cycle_revs)
-            made.append(Loop(pos, load, float(r), audio, cycles, None, None, list(top.sources), top.mean_conf,
-                             unchecked=list(top.unchecked), extended_from=top.rpm))
-            log(f"  {pos:11s} {load:5s} {r:5.0f} rpm  {len(audio) / SR:.2f} s  extended from the {top.rpm:.0f} rpm loop")
-        far = [r for r in above if r > top.rpm * EXTEND_MAX]
-        if far:
-            notes.append(f"{pos.replace('_', ' ')} · {LOAD_WORD[load]}: {', '.join(f'{r:,.0f}' for r in far)} rpm not built; over {EXTEND_MAX:g} times "
-                         f"the highest recorded loop ({top.rpm:,.0f} rpm), further than a loop is extended.")
-            log(f"  {notes[-1]}")
-    return made, notes
 
 
 def derive_positions(man: Manifest, loops: list) -> tuple:
@@ -611,7 +598,7 @@ def grade_loops(man: Manifest, loops: list) -> None:
     for lp in loops:
         lp.metrics = quality.measure(lp.audio, SR, lp.rpm, lp.n_cycles, man.engine.cycle_revs)
         lp.grade, lp.reasons = quality.grade(lp.metrics, lp.source_seconds, lp.max_shift, lp.derived, lp.mean_conf,
-                                             lp.unchecked, lp.other_direction, lp.distinct_cycles, lp.extended_from)
+                                             lp.unchecked, lp.other_direction, lp.distinct_cycles)
 
 
 def loop_filename(man: Manifest, lp: Loop) -> str:
@@ -639,7 +626,7 @@ def write_loops(man: Manifest, loops: list, out_dir: Path) -> dict:
         "sample_rate": man.output.sample_rate,
         "loops": [{"file": "loops/" + lp.file, "position": lp.position, "load": lp.load, "rpm": lp.rpm,
                    "n_cycles": lp.n_cycles, "seconds": len(lp.audio) / SR, "grade": lp.grade, "reasons": lp.reasons,
-                   "gain_db": round(lp.gain_db, 2), "derived": lp.derived, "extended_from": lp.extended_from, "sources": lp.sources,
+                   "gain_db": round(lp.gain_db, 2), "derived": lp.derived, "sources": lp.sources,
                    "source_seconds": lp.source_seconds, "used_seconds": lp.used_seconds, "max_shift": lp.max_shift,
                    "other_direction": lp.other_direction, "distinct_cycles": lp.distinct_cycles,
                    "metrics": {k: round(float(v), 4) for k, v in lp.metrics.items()}} for lp in loops],
@@ -712,7 +699,7 @@ def report_data(man: Manifest, tracked: list, loops: list, idle: float, targets:
             "duration": len(t.y) / SR, "t0": t.clip.start, "anchors": [[a - t.clip.start, r] for a, r in t.clip.anchors],
             "track": report.thin_track(t.times, t.rpm, t.conf),
             "spec_png_b64": report.spectrogram_png_b64(t.y, SR, fmax), "spec_fmax": fmax, "firing_per_rpm": firing_per_rpm,
-            "voiced_pct": float(100 * ok.mean()), "rpm_min": float(np.min(t.rpm[ok])) if ok.any() else None,
+            "voiced_pct": float(100 * ok.mean()), "guide_pct": float(100 * (ok & ~t.followed).mean()), "rpm_min": float(np.min(t.rpm[ok])) if ok.any() else None,
             "rpm_max": float(np.max(t.rpm[ok])) if ok.any() else None,
             "mean_conf": float(np.mean(t.conf[ok])) if ok.any() else 0.0, "warnings": t.warnings,
         })
@@ -753,10 +740,16 @@ def analyse(man: Manifest, use_cache: bool = True) -> list:
         t = track_clip(man, clip, use_cache)
         ok = np.isfinite(t.rpm)
         rng = f"{np.min(t.rpm[ok]):.0f}-{np.max(t.rpm[ok]):.0f} rpm" if ok.any() else "engine not found"
-        log(f"  {len(t.y) / SR:.1f} s, tracked {100 * ok.mean():.0f} %, {rng}")
+        share = (f"followed {100 * t.followed.mean():.0f} %, taken from the guide {100 * (ok & ~t.followed).mean():.0f} %"
+                 if clip.guide else f"tracked {100 * ok.mean():.0f} %")
+        log(f"  {len(t.y) / SR:.1f} s, {share}, {rng}")
         for w in t.warnings:
             log(f"  WARNING {w}")
         tracked.append(t)
+    work = man.root / "work"
+    for old in work.glob("*.npz") if work.is_dir() else ():        # a part's id holds its trim: an edited trim leaves a file
+        if old.name.split(".")[0] not in {c.id for c in man.clips}:
+            old.unlink()
     return tracked
 
 
@@ -774,9 +767,6 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
         for pos in positions:
             if any(t.clip.position == pos for t in tracked):
                 made, missed = build_position(man, pos, tracked, idle, targets)
-                if man.output.extend:
-                    more, far = extend_position(man, pos, made, targets)
-                    made, missed = made + more, missed + far
                 loops += made
                 notes += missed
             elif not any(d.position == pos for d in man.derive):

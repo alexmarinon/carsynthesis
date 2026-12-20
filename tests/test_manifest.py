@@ -263,6 +263,7 @@ def test_a_recording_listed_more_than_once_is_read_as_parts_with_ids_and_labels_
     ("{file: raw/a.mp3, position: exhaust, kind: idle}", "listed 2 times"),
     ("{file: raw/a.mp3, position: exhaust, kind: idle, trim: [14.5, 20]}", "overlap"),
     ("{file: raw/a.mp3, position: exhaust, kind: idle, trim: [2, 11]}", "overlap"),
+    ("{file: raw/a.mp3, position: exhaust, kind: idle, trim: []}", "trim must be"),
 ])
 def test_parts_of_one_recording_need_a_trim_each_and_may_not_overlap(tmp_path, second, needle):
     write_car(tmp_path, PARTS + "  - " + second + "\n")

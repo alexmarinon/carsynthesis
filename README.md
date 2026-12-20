@@ -124,7 +124,6 @@ output:
   format: wav           # wav | flac
   level: smooth         # smooth | natural | equal
   export: [beamng]      # optional: beamng | sfz | source
-  extend: true          # optional: loops above the highest recorded RPM, made from the top loop (always grade B)
 
 derive:
   - position: interior
@@ -157,11 +156,6 @@ cars/<slug>/out/
   of the two is short near an RPM the builder fills in from the other and says how much.
 - With `rpms: auto`, loops sit on the `step` grid and at every RPM a `hold` recording sits at; a grid
   RPM within 6 % of a held one gives way to it (4000 becomes 4010), for every position.
-- With `extend: true`, RPMs above the highest recorded loop of a throttle state (up to the redline with
-  `rpms: auto`, at most three times that loop's RPM) get a loop made from it: played faster, with part of its
-  spectral envelope put back so the resonances do not climb with the pitch. Such a loop has the pitch of its
-  RPM and the tone of the lower one; it is graded B and `loops.json` names the RPM it comes from
-  (`extended_from`). Recordings at those RPMs are always better.
 - Grades: **A** ship, **B** listen first, **C** do not ship. Each grade lists its reasons (seam, pitch,
   too little recording near that RPM, source pitched too far, too few different engine cycles, mostly
   material of the other throttle state, low tracking confidence, derived, or drawn from a recording
@@ -215,6 +209,12 @@ one real four-cylinder car with known RPM (`bench/README.md` has the tables and 
   microphone with no RPM stated; 9 A / 44 B with a sweep and holds added and the RPM of
   idles and holds stated; the A loops are idles and holds at their own RPM). The price is that loops from flagged clips stay at B until the overlay in the report has
   been looked at and the clip marked `checked`.
+
+- **A guide in place of the tracker's reading.** Where the tracker cannot hold a recording, its anchors
+  can serve as the RPM curve (`guide: true`): with the true RPM given every 0.5 s, 0.3 % of the
+  frames of simulated revs and sweeps are tracked wrong, against 9.2 % unaided. On real audio the guide has
+  to be read off the spectrum, and a guide at a wrong whole ratio is followed like a right one: a guided clip
+  stays at grade B until its overlay has been checked.
 
 Limits to know about:
 

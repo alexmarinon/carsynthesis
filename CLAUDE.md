@@ -80,16 +80,23 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    about 6000") is not an anchor; idle before a blip, a tachometer reading or a limiter are.
 
    `guide: true` turns a clip's `anchors` into its RPM curve: a smooth line through them decides the engine
-   order frame by frame, and the tracker only refines the RPM around it. Before the first anchor and after
-   the last nothing is tracked (an `idle` or `hold` is on the curve, level beyond its ends, throughout), so
-   a guide can cover just the part of a clip whose RPM is known. It is for recordings the tracker cannot hold even with anchors (audio from videos, rooms and
+   order, and the tracker only refines the RPM around it. Near an anchor a frame takes the reading nearest
+   the curve; between anchors the one that keeps the RPM continuous; and a frame near an anchor in which
+   the engine could not be followed, lying between frames in which it could, takes the RPM of the curve
+   itself (the log and the report say how much of a clip that is). Before the first anchor and after the
+   last nothing is tracked, so a guide can cover just the part of a clip whose RPM is known. An `idle` or
+   `hold` sits at its RPM by its label: there the curve counts wherever it is level, beyond its ends and
+   between two anchors that agree, so one anchor is enough for a steady clip and a hold that steps needs
+   one on each level. It is for recordings the tracker cannot hold even with anchors (audio from videos, rooms and
    exhausts with a strong fixed resonance) whose RPM can be read off the spectrum instead: in a steady
    stretch the spacing of neighbouring harmonics is the engine-cycle frequency (RPM / 120 for a four-stroke),
    and through a rev the firing line (RPM x cylinders / 120 Hz) can be followed frame by frame once a steady
-   stretch has shown which line it is. The guide must stay within about 5 % of the truth: a point every
-   0.1-0.2 s through quick blips, a few on slow or steady stretches. A guide that is a whole ratio off is
-   followed without complaint, so a guided clip is held in doubt until it is `checked`, and what the guide
-   rests on belongs in the clip's `notes`.
+   stretch has shown which line it is. At an anchor the guide must be nearer the truth than half the step
+   to the next engine order: within about 10 % for a four-cylinder, 6 % for an eight, 4 % for a twelve.
+   Give a point every 0.1-0.2 s through quick blips and a few on slow or steady stretches. A guide that is
+   off by one order or by a whole ratio is followed without complaint, and none of the tracker's own
+   checks of the engine order apply to a guided clip, so it is held in doubt until it is `checked`, and
+   what the guide rests on belongs in the clip's `notes`.
 
 3. **Check the tracking before building anything.**
 
@@ -176,12 +183,6 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    gives way to it, for every position (4000 becomes 4010). The log and the report list requested RPMs and
    positions that were not built and recordings no loop draws on.
 
-   When the recordings stop well below the redline and the user needs loops across the range (a game that
-   interpolates between them), set `output.extend: true`: every RPM above the highest recorded loop of a
-   throttle state, up to three times its RPM, gets a loop made from that one. These are extrapolations,
-   graded B with the reason "extended from the ... rpm loop"; say which RPMs are recorded and which are
-   extended when delivering, and ask for a recording that goes higher.
-
 5. **Deliver** the zip in `cars/<slug>/out/` (named `<car.slug>_loops.zip` after the slug in `car.yaml`;
    it holds the loops, start samples, exports, `loops.json` and the report) and `report.html` to the user,
    and state plainly how many loops are A / B / C and which RPM ranges are missing.
@@ -205,8 +206,7 @@ do not process real recordings until it prints `SELFTEST PASSED`.
   its RPM with a narrow `rpm_hint`; such a cold or fast idle gets its loop next to the one at the car's
   idle, so a position can have two idle loops. On- and off-throttle RPMs within 6 % of an idle loop give
   way to it. `loops.json` has the exact RPM of every loop.
-- Derived positions (`derive:` in `car.yaml`) and loops extended above the recorded range (`output.extend`)
-  are approximations and are always graded B.
+- Derived positions (`derive:` in `car.yaml`) are an approximation and are always graded B.
 
 ## Layout
 

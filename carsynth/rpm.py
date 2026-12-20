@@ -10,7 +10,7 @@ import numpy as np
 from scipy import fft as sfft
 from scipy import interpolate, ndimage, signal
 
-VERSION = "13"
+VERSION = "14"
 
 SR_A = 12000
 HOP_S = 0.01
@@ -77,10 +77,11 @@ GUIDE_LOOSE = 0.5             # this many octaves, at a cost per frame of at mos
 GUIDE_FAR = 0.05              # this, so that between anchors the continuity of the RPM decides
 GUIDE_STEP = 0.03             # between frames the RPM moves by about this many octaves; a step in it costs at most
 GUIDE_JUMP = 6.0              # this much, so a slip of the period follower does not drag the reading along
-GUIDE_REACH = 0.2             # a frame is dropped where its reading is further from the curve than this many octaves
-GUIDE_DRIFT = 1.0             # plus this many per second away from the nearest anchor (at most one octave more)
-GUIDE_FILL_S = 0.1            # where the period cannot be followed, a frame this near an anchor takes the RPM of the
-GUIDE_FILL_CONF = 0.5         # curve itself; every frame this near an anchor has at least this confidence
+GUIDE_REACH = 0.2             # a reading further from the curve than this many octaves, plus this many per second
+GUIDE_DRIFT = 1.0             # away from the nearest anchor (at most one octave more), is dropped and stays dropped
+GUIDE_FILL_S = 0.1            # a frame this near an anchor in which the period could not be followed, lying between
+GUIDE_FILL_CONF = 0.4         # frames in which it could, takes the RPM of the curve itself; every frame this near an
+                              # anchor has at least this confidence
 ANCHOR_REACH_S = 0.2          # an anchor counts where the engine is tracked within this time of it; the track answers
                               # it with its nearest value there,
 ANCHOR_MISS = 0.08            # and misses it when that is further off than this many octaves
@@ -553,7 +554,7 @@ def _assumes(hints: dict) -> bool:
 
 def _warnings(info: dict, hints: dict) -> list:
     out = []
-    pinned = bool(hints.get("rpm_min") or hints.get("rpm_max") or info.get("anchors_used"))
+    pinned = bool(hints.get("rpm_min") or hints.get("rpm_max") or info.get("anchors_used") or info.get("guided"))
     alts = info.get("alternatives") or []
     if alts and alts[0]["extra_cost"] < AMBIGUOUS_COST and hints.get("kind") == "idle" and not pinned:
         out.append(f"Two readings of this idle are about equally likely: the one shown and x{alts[0]['rpm_factor']:g} of "
@@ -645,8 +646,9 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
     as always, and every frame takes a whole number of repeats per engine cycle: near an anchor the one that
     brings it nearest to the curve, between anchors the one that keeps the RPM continuous. The curve decides the
     engine order, the signal the exact RPM. Before the first anchor and after the last the curve says nothing and
-    nothing is tracked, except in an idle or hold: such a clip sits at its RPM, so the curve, level beyond its
-    ends, counts throughout."""
+    nothing is tracked, except in an idle or hold: such a clip sits at its RPM, so the curve counts wherever it is
+    level (beyond its ends, and between two anchors that agree). A frame near an anchor in which the period could
+    not be followed, between frames in which it could, takes the RPM of the curve; `filled` marks those frames."""
     _check_hints(hints)
     y = np.asarray(y, np.float64)
     if y.ndim != 1:
@@ -664,10 +666,11 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
     times = np.arange(n) * HOP_S
     rpm = np.full(n, np.nan)
     conf = np.zeros(n)
+    filled = np.zeros(n, bool)
 
     def result():
         info["warnings"] = _warnings(info, hints)
-        return {"times": times, "rpm": rpm, "confidence": conf, "info": info}
+        return {"times": times, "rpm": rpm, "confidence": conf, "filled": filled, "info": info}
 
     if len(y) < 0.1 * sr:
         return result()
@@ -676,6 +679,7 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
     times = np.arange(n) * HOP_S
     rpm = np.full(n, np.nan)
     conf = np.zeros(n)
+    filled = np.zeros(n, bool)
     if n < 2 * MIN_SEG or not np.any(chans[0]):
         return result()
     sal = period_salience(chans, n)
@@ -705,11 +709,19 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
     guide = None
     if hints.get("guide"):
         guide = guide_curve(times, anchors)
-        at = np.array([t for t, _ in anchors])
+        pts = sorted(anchors)
+        at = np.array([t for t, _ in pts])
         away = np.min(np.abs(times[:, None] - at[None, :]), axis=1)
-        beyond = (times < at.min() - GUIDE_FILL_S) | (times > at.max() + GUIDE_FILL_S)
+        beyond = (times < at[0] - GUIDE_FILL_S) | (times > at[-1] + GUIDE_FILL_S)
         if hints.get("kind") in ("idle", "hold"):
-            away[:], beyond[:] = 0.0, False        # a clip that sits at an RPM by its label is on the curve throughout
+            # a clip that sits at an RPM by its label is on its curve wherever the curve is level: before the first
+            # anchor, after the last, and between two anchors that agree. Between two that differ it has moved.
+            level = np.ones(n, bool)
+            for (t0, r0), (t1, r1) in zip(pts, pts[1:]):
+                if abs(np.log2(r1 / r0)) > GUIDE_SIGMA:
+                    level[(times > t0) & (times < t1)] = False
+            away[level] = 0.0
+            beyond[:] = False
         frame_labels, reach = np.ones(n), np.full(n, GUIDE_REACH)
         for a, b in segs:
             frame_labels[a:b], slack = guide_labels(period[a:b], guide[a:b], away[a:b], labels, rpm_of_period)
@@ -740,13 +752,9 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
                                np.clip((strength[a:b] - SAL_FLOOR) / (SAL_FULL - SAL_FLOOR), 0.0, 1.0))
     faint = strength < SAL_FLOOR
     if guide is not None:
-        faint |= beyond | ~(np.abs(np.log2(rpm, where=np.isfinite(rpm), out=np.full(n, np.inf)) - guide) <= reach)
+        rejected = np.isfinite(rpm) & ~faint & ~(np.abs(np.log2(rpm, where=np.isfinite(rpm), out=np.full(n, np.inf)) - guide) <= reach)
+        faint |= beyond | rejected
     rpm[faint], conf[faint] = np.nan, 0.0
-    if guide is not None:
-        near = ~off & ~beyond & (away <= GUIDE_FILL_S)
-        fill = near & ~np.isfinite(rpm)
-        rpm[fill] = 2.0 ** guide[fill]
-        conf[near] = np.maximum(conf[near], GUIDE_FILL_CONF)       # the anchor vouches for these frames, followed or not
     kind, ok = hints.get("kind"), np.isfinite(rpm)
     if kind in ("idle", "cold_start") and ok.any():
         if kind == "cold_start":
@@ -770,12 +778,22 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
             if len(step):
                 rpm[i[0]:first[step[-1]] + 1], conf[i[0]:first[step[-1]] + 1] = np.nan, 0.0
     seen = np.flatnonzero(np.isfinite(rpm))
-    used = [bool(len(seen)) and float(np.min(np.abs(times[seen] - t))) <= ANCHOR_REACH_S for t, _ in anchors]
+    if guide is not None and len(seen):
+        near = ~off & ~beyond & (away <= GUIDE_FILL_S)
+        near[:seen[0]] = near[seen[-1] + 1:] = False               # only between frames the period was followed in
+        filled = near & ~np.isfinite(rpm) & ~rejected
+        rpm[filled] = 2.0 ** guide[filled]
+        conf[near & np.isfinite(rpm)] = np.maximum(conf[near & np.isfinite(rpm)], GUIDE_FILL_CONF)
+        seen = np.flatnonzero(np.isfinite(rpm))
+    on_curve = guide is not None and hints.get("kind") in ("idle", "hold")     # every anchor shapes the level curve
+    used = [bool(len(seen)) and (on_curve or float(np.min(np.abs(times[seen] - t))) <= ANCHOR_REACH_S) for t, _ in anchors]
     info["anchors_used"] = [a for a, u in zip(anchors, used) if u]
     info["anchors_unused"] = [a for a, u in zip(anchors, used) if not u]
     info["anchors_missed"] = []
     for t, r in info["anchors_used"]:
         near = rpm[seen[np.abs(times[seen] - t) <= ANCHOR_REACH_S]]
+        if not len(near):
+            continue
         got = float(near[np.argmin(np.abs(np.log(near / r)))])
         if abs(np.log2(got / r)) > ANCHOR_MISS:
             info["anchors_missed"].append([t, r, round(got, 1)])

@@ -376,9 +376,7 @@ def test_two_parts_of_one_recording_are_tracked_as_clips_of_their_own(tmp_path, 
     idle, hold = (pipeline.track_clip(man, c, use_cache=False) for c in man.clips)
     assert abs(np.nanmedian(idle.rpm) / 850 - 1) < 0.03 and abs(np.nanmedian(hold.rpm) / 3000 - 1) < 0.03
     assert idle.clip.id != hold.clip.id and pipeline._short(hold.clip) == "cold_morning_video.wav [4.5-7.5 s]"
-    assert not any("says 'cold'" in d for d in pipeline.clip_warnings(man, idle)[1])    # the name is the whole recording's
-    idle.clip.notes = "cold idle"
-    assert any("says 'cold'" in d for d in pipeline.clip_warnings(man, idle)[1])
+    assert any("says 'cold'" in d for d in pipeline.clip_warnings(man, idle)[1])        # the file name counts for a part too
     assert cli.main(["check", str(tmp_path)]) == 0
     assert "cold_morning_video.wav [0.5-3.5 s]" in capsys.readouterr().out
 
@@ -394,26 +392,33 @@ def test_a_guided_clip_is_held_in_doubt_and_its_guide_reaches_the_tracker(tmp_pa
     assert "guide" not in pipeline.clip_hints(man, clip) and pipeline.clip_warnings(man, tr)[1] == []
 
 
-def test_extend_builds_loops_above_the_highest_recorded_one_and_grades_them_b(tmp_path):
+
+def test_what_a_guided_clip_takes_from_its_guide_is_said_and_does_not_count_as_tracked(tmp_path):
+    man = car(tmp_path, [("revs", "exhaust", "rev")])
+    man.clips[0].anchors, man.clips[0].guide = [(1.0, 2000.0)], True
+    tr = tracked(man, "revs", flat(2000, 5))
+    tr.filled = np.arange(len(tr.rpm)) >= 50                       # all but the first half second is the curve itself
+    assert tr.followed.sum() == 50
+    w, doubts = pipeline.clip_warnings(man, tr)
+    assert any("90 % of what is tracked is the curve through the anchors itself" in d for d in doubts)
+    assert any("tracked in under 20 %" in x for x in w)
+    tr.filled[:] = False
+    w, doubts = pipeline.clip_warnings(man, tr)
+    assert len(doubts) == 1 and "curve through the anchors itself" not in doubts[0] and not any("under 20 %" in x for x in w)
+
+
+def test_the_cache_of_a_part_whose_trim_was_edited_is_removed(tmp_path):
     import soundfile as sf
 
     from carsynth.testing import synth_engine as se
 
     (tmp_path / "raw").mkdir()
-    for name, rpm, load in (("idle", 850.0, 0.1), ("hold", 2000.0, 0.5)):
-        sf.write(tmp_path / "raw" / f"{name}.wav", se.render_steady("i4", rpm, load, "exhaust", dur=5.0).audio.astype(np.float32), se.SR)
-    clips = ("  - {file: raw/idle.wav, position: exhaust, kind: idle}\n"
-             "  - {file: raw/hold.wav, position: exhaust, kind: hold, rpm_hint: {min: 1700, max: 2300}}")
-    rest = "output: {rpms: [2000, 3000, 5000, 6500], loads: [on], extend: true}"
-    (tmp_path / "car.yaml").write_text(CAR.format(clips=clips, rest=rest))
-    res = pipeline.build(manifest.load(tmp_path), use_cache=False)
-    made = {lp.rpm: lp for lp in res["loops"] if lp.load == "on"}
-    assert sorted(made) == [2000.0, 3000.0, 5000.0]
-    assert made[2000.0].extended_from is None and made[3000.0].extended_from == made[5000.0].extended_from == 2000.0
-    assert made[5000.0].grade == "B" and any("extended from the 2,000 rpm loop" in r for r in made[5000.0].reasons)
-    assert len(made[5000.0].audio) == round(made[5000.0].n_cycles * 120.0 / 5000.0 * pipeline.SR)
-    assert any("6,500 rpm not built; over 3 times" in n for n in res["notes"])
-    index = json.loads((tmp_path / "out" / "loops.json").read_text())
-    assert [lp["extended_from"] for lp in index["loops"] if lp["load"] == "on"] == [None, 2000.0, 2000.0]
-    (tmp_path / "car.yaml").write_text(CAR.format(clips=clips, rest=rest.replace(", extend: true", "")))
-    assert sorted(lp.rpm for lp in pipeline.build(manifest.load(tmp_path), use_cache=False)["loops"] if lp.load == "on") == [2000.0]
+    sf.write(tmp_path / "raw" / "video.wav", se.render_steady("i4", 850.0, 0.1, "exhaust", dur=8.0).audio.astype(np.float32), se.SR)
+    clips = ("  - {file: raw/video.wav, position: exhaust, kind: idle, trim: [0.5, 3.5]}\n"
+             "  - {file: raw/video.wav, position: exhaust, kind: idle, trim: [4.0, 7.5]}")
+    (tmp_path / "car.yaml").write_text(CAR.format(clips=clips, rest=""))
+    pipeline.analyse(manifest.load(tmp_path))
+    assert sorted(f.name.split(".")[0] for f in (tmp_path / "work").glob("*.npz")) == ["video_0p5_3p5s", "video_4_7p5s"]
+    (tmp_path / "car.yaml").write_text(CAR.format(clips=clips.replace("[0.5, 3.5]", "[1.0, 3.5]"), rest=""))
+    pipeline.analyse(manifest.load(tmp_path))
+    assert sorted(f.name.split(".")[0] for f in (tmp_path / "work").glob("*.npz")) == ["video_1_3p5s", "video_4_7p5s"]
