@@ -1,7 +1,7 @@
 # Benchmarks
 
 The two hard parts of the pipeline, the RPM tracker and the loop builder, are scored against ground truth.
-The numbers below are for carsynth 0.5.1 (tracker version 14).
+The numbers below are for carsynth 0.5.2 (tracker version 15).
 
 ## The sets
 

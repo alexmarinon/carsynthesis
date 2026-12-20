@@ -86,13 +86,15 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    itself (the log and the report say how much of a clip that is). Before the first anchor and after the
    last nothing is tracked, so a guide can cover just the part of a clip whose RPM is known. An `idle` or
    `hold` sits at its RPM by its label: there the curve counts wherever it is level, beyond its ends and
-   between two anchors that agree, so one anchor is enough for a steady clip and a hold that steps needs
-   one on each level. It is for recordings the tracker cannot hold even with anchors (audio from videos, rooms and
+   between two anchors that agree. One anchor is enough for a steady clip; a hold that steps needs one on
+   each level, and one wherever it starts or ends away from a level (or a `trim` that leaves that part out).
+
+   A guide is for recordings the tracker cannot hold even with anchors (audio from videos, rooms and
    exhausts with a strong fixed resonance) whose RPM can be read off the spectrum instead: in a steady
    stretch the spacing of neighbouring harmonics is the engine-cycle frequency (RPM / 120 for a four-stroke),
    and through a rev the firing line (RPM x cylinders / 120 Hz) can be followed frame by frame once a steady
    stretch has shown which line it is. At an anchor the guide must be nearer the truth than half the step
-   to the next engine order: within about 10 % for a four-cylinder, 6 % for an eight, 4 % for a twelve.
+   to the next engine order: within about 10 % for a four-cylinder, 6 % for an eight, 3 % for a twelve.
    Give a point every 0.1-0.2 s through quick blips and a few on slow or steady stretches. A guide that is
    off by one order or by a whole ratio is followed without complaint, and none of the tracker's own
    checks of the engine order apply to a guided clip, so it is held in doubt until it is `checked`, and

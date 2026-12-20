@@ -10,7 +10,7 @@ import numpy as np
 from scipy import fft as sfft
 from scipy import interpolate, ndimage, signal
 
-VERSION = "14"
+VERSION = "15"
 
 SR_A = 12000
 HOP_S = 0.01
@@ -581,7 +581,7 @@ def _warnings(info: dict, hints: dict) -> list:
         out.append(f"Most of this clip is read at {m:g} repeats per engine cycle, which a {n_cyl}-cylinder engine "
                    f"rarely produces; the RPM shown may be off by a ratio such as x{m / n_cyl:.3g}. An anchor or "
                    "rpm_hint that is 10-25 % off does this: check them against the overlay, and the cylinder count.")
-    if info.get("slow_idle"):
+    if info.get("slow_idle") and not info.get("guided"):
         out.append("At idle this engine repeats more slowly than the tracker can follow (over 85 ms between firings); "
                    "idle and low RPM may be tracked at a whole-number ratio. Check the overlay and pin with rpm_hint.")
     if info.get("invalid_samples"):

@@ -336,6 +336,26 @@ def test_a_guided_clip_takes_the_curve_only_between_frames_in_which_the_engine_w
     assert not np.isfinite(noise["rpm"]).any() and not noise["filled"].any()
 
 
+def test_a_guided_clip_takes_nothing_from_the_curve_where_the_engine_is_off_between_followed_stretches():
+    r = se.render_steady("i4", 3000.0, 0.5, "exhaust", dur=6.0)
+    y = r.audio.astype(float)
+    y[4 * SR:5 * SR] = 1e-4 * np.sqrt(np.mean(y ** 2)) * np.random.default_rng(3).standard_normal(SR)
+    anchors = [[float(t), 3000.0] for t in np.arange(0.1, 6.0, 0.2)]
+    res = rpm.track(y, SR, dict(HINTS, kind="rev", anchors=anchors, guide=True))
+    t = res["times"]
+    assert not np.isfinite(res["rpm"][(t > 4.2) & (t < 4.8)]).any() and np.isfinite(res["rpm"][(t > 5.2) & (t < 5.8)]).mean() > 0.8
+
+
+def test_a_reading_out_of_reach_of_the_guide_is_dropped_and_not_replaced_by_the_curve():
+    r = se.render_case("v10", "rev", "exhaust", seed=1)
+    eng = se.ENGINES["v10"]
+    hints = {"cylinders": 10, "layout": "v10", "idle_rpm": float(eng.idle_rpm), "redline_rpm": float(eng.redline_rpm), "kind": "rev"}
+    y = r.audio.astype(float)
+    true = rpm.track(y, SR, dict(hints, anchors=truth_points(r, 0.2), guide=True))
+    double = rpm.track(y, SR, dict(hints, anchors=truth_points(r, 0.2, scale=2.0), guide=True))   # a V10 has no order at 2.5 per cycle
+    assert np.isfinite(true["rpm"]).mean() > 0.9 and np.isfinite(double["rpm"]).mean() < 0.05
+
+
 def test_a_guided_hold_that_steps_between_levels_is_not_forced_onto_the_line_between_its_anchors():
     r = se.render_case("i4", "hold", "exhaust", seed=1)
     y = r.audio.astype(float)
