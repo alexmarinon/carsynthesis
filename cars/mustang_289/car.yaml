@@ -82,8 +82,7 @@ clips:
               [24, 1885], [24.1, 1970], [24.2, 2215], [24.3, 2530], [24.4, 2675], [24.5, 2500], [24.6, 2370],
               [24.7, 2140], [24.8, 2040], [24.9, 1980], [25, 2190], [25.1, 2565], [25.2, 2860]]
     guide: true
-    use: false
-    notes: "0:12-0:25 periodic revs from rear stationary. Not used: its RPM scale is uncertain by a factor of two. Two independent readings give the curve above (1700-3800 rpm, the spacing of its harmonics taken as the engine cycle), a third gives half of it, and a cut in the video at 11.5 s separates the revs from the idle that could decide. Set use: true to build with it."
+    notes: "0:12-0:25 periodic revs from rear stationary. Its RPM scale is uncertain by a factor of two: two independent readings give the curve above (1700-3800 rpm, the spacing of its harmonics taken as the engine cycle), a third gives half of it, and a cut in the video at 11.5 s separates the revs from the idle that could decide. Used at the user's request, 2026-12-20."
   - file: raw/1965_Shelby_GT350_exhaust_sound_on_a_cold_morning.mp3
     position: exhaust
     kind: idle
