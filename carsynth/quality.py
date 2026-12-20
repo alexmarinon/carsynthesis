@@ -76,7 +76,7 @@ def measure(loop: np.ndarray, sr: int, target_rpm: float, n_cycles: int, cycle_r
 
 def grade(metrics: dict, source_seconds: float | None, max_shift: float | None, derived: bool = False,
           mean_conf: float | None = None, unchecked: list | None = None, other_direction: float | None = None,
-          distinct_cycles: int | None = None) -> tuple:
+          distinct_cycles: int | None = None, extended_from: float | None = None) -> tuple:
     """('A'|'B'|'C', reasons). A = ship, B = listen first, C = do not use as is."""
     reasons, level = [], 0
 
@@ -112,4 +112,6 @@ def grade(metrics: dict, source_seconds: float | None, max_shift: float | None, 
         flag(1, f"RPM track of {', '.join(unchecked)} is flagged and has not been checked")
     if derived:
         flag(1, "derived from another microphone position")
+    if extended_from:
+        flag(1, f"extended from the {extended_from:,.0f} rpm loop; nothing was recorded near this RPM")
     return "ABC"[level], reasons

@@ -9,3 +9,4 @@ bench/_cache/
 bench/_results/
 *.pyc
 proto/scratch_*/
+cars/mustang_289/raw/

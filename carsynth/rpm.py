@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import numpy as np
 from scipy import fft as sfft
-from scipy import ndimage, signal
+from scipy import interpolate, ndimage, signal
 
-VERSION = "12"
+VERSION = "13"
 
 SR_A = 12000
 HOP_S = 0.01
@@ -71,6 +71,16 @@ IDLE_PULL = 0.5               # idle: cost per octave between the reading and th
                               # of leaving the idle band or of a rarer order; it decides between readings they rate alike
 IDLE_SPAN = (0.5, 2.5)        # an engine at idle, cold or fast idle included, runs within these multiples of its
                               # warm idle; a reading outside them is not an idle whatever the tracker prefers
+GUIDE_AT_S = 0.05             # guide: within this time of an anchor the reading is held to the curve within about
+GUIDE_SIGMA = 0.05            # this many octaves. Elsewhere the curve is only an interpolation: it is held within
+GUIDE_LOOSE = 0.5             # this many octaves, at a cost per frame of at most
+GUIDE_FAR = 0.05              # this, so that between anchors the continuity of the RPM decides
+GUIDE_STEP = 0.03             # between frames the RPM moves by about this many octaves; a step in it costs at most
+GUIDE_JUMP = 6.0              # this much, so a slip of the period follower does not drag the reading along
+GUIDE_REACH = 0.2             # a frame is dropped where its reading is further from the curve than this many octaves
+GUIDE_DRIFT = 1.0             # plus this many per second away from the nearest anchor (at most one octave more)
+GUIDE_FILL_S = 0.1            # where the period cannot be followed, a frame this near an anchor takes the RPM of the
+GUIDE_FILL_CONF = 0.5         # curve itself, at this confidence
 ANCHOR_REACH_S = 0.2          # an anchor counts where the engine is tracked within this time of it; the track answers
                               # it with its nearest value there,
 ANCHOR_MISS = 0.08            # and misses it when that is further off than this many octaves
@@ -578,6 +588,40 @@ def _warnings(info: dict, hints: dict) -> list:
     return out
 
 
+def guide_curve(times: np.ndarray, anchors: list) -> np.ndarray:
+    """log2 RPM at `times` on the curve through the anchors: smooth and without overshoot between them, level beyond
+    the first and the last."""
+    pts = {}
+    for t, r in sorted(anchors):
+        pts.setdefault(float(t), []).append(np.log2(float(r)))
+    t = np.array(list(pts))
+    v = np.array([np.mean(pts[k]) for k in pts])
+    if len(t) < 2:
+        return np.full(len(times), v[0])
+    return interpolate.PchipInterpolator(t, v)(np.clip(times, t[0], t[-1]))
+
+
+def guide_labels(period: np.ndarray, guide: np.ndarray, away: np.ndarray, labels: np.ndarray, rpm_of_period: float):
+    """Repeats per engine cycle for every frame of one stretch the period was followed through: near an anchor the
+    reading nearest the guide, between anchors the one that keeps the RPM continuous. Returns (labels, slack)."""
+    lr = np.log2(rpm_of_period / period)[:, None] - np.log2(labels)[None, :]
+    slack = np.minimum(GUIDE_DRIFT * away, 1.0)
+    off = lr - guide[:, None]
+    emit = np.where((away <= GUIDE_AT_S)[:, None], np.minimum(0.5 * (off / GUIDE_SIGMA) ** 2, 8.0),
+                    np.minimum(0.5 * (off / GUIDE_LOOSE) ** 2, GUIDE_FAR))
+    cost, back = emit[0].copy(), np.zeros(emit.shape, int)
+    cols = np.arange(len(labels))
+    for i in range(1, len(period)):
+        total = cost[:, None] + np.minimum(0.5 * ((lr[i][None, :] - lr[i - 1][:, None]) / GUIDE_STEP) ** 2, GUIDE_JUMP)
+        back[i] = np.argmin(total, axis=0)
+        cost = total[back[i], cols] + emit[i]
+    path = np.empty(len(period), int)
+    path[-1] = int(np.argmin(cost))
+    for i in range(len(period) - 1, 0, -1):
+        path[i - 1] = back[i, path[i]]
+    return labels[path], slack
+
+
 def _check_hints(hints: dict) -> None:
     for key in ("idle_rpm", "redline_rpm"):
         if not (np.isfinite(float(hints[key])) and float(hints[key]) > 0):
@@ -589,11 +633,19 @@ def _check_hints(hints: dict) -> None:
     for a in hints.get("anchors") or []:
         if len(a) != 2 or not (np.isfinite(float(a[0])) and np.isfinite(float(a[1])) and float(a[1]) > 0):
             raise ValueError(f"anchor {list(a)!r} must be [time_s, rpm] with a positive RPM")
+    if hints.get("guide") and not hints.get("anchors"):
+        raise ValueError("guide needs anchors: they are the RPM curve the track follows")
 
 
 def track(y: np.ndarray, sr: int, hints: dict) -> dict:
     """RPM against time. hints: cylinders, idle_rpm, redline_rpm, kind and optionally cycle_revs, rpm_min, rpm_max,
-    anchors [[time_s, rpm], ...]. Returns times, rpm (NaN where the engine is not tracked), confidence, info."""
+    anchors [[time_s, rpm], ...], guide. Returns times, rpm (NaN where the engine is not tracked), confidence, info.
+
+    With guide the anchors are the RPM curve (a smooth line through them in log RPM, level beyond the first and
+    the last). The repeat period is followed as always, and every frame takes a whole number of repeats per engine
+    cycle: near an anchor the one that brings it nearest to the curve, between anchors the one that keeps the RPM
+    continuous (an idle or hold sits at its RPM, so there the curve counts throughout). The curve decides the
+    engine order, the signal the exact RPM."""
     _check_hints(hints)
     y = np.asarray(y, np.float64)
     if y.ndim != 1:
@@ -649,9 +701,22 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
             r = ridge_ratio(sal, path, a1, a0, b1)
             if r is not None:
                 ratios[i] = r
-    seg_labels, found = interpret(segs, period, z, times, hints, ratios, rpm_of_period)
-    info.update(found)
-    if _assumes(hints):
+    guide = None
+    if hints.get("guide"):
+        guide = guide_curve(times, anchors)
+        away = np.min(np.abs(times[:, None] - np.array([t for t, _ in anchors])[None, :]), axis=1)
+        if hints.get("kind") in ("idle", "hold"):
+            away[:] = 0.0                  # a clip that sits at an RPM by its label is on the curve throughout
+        frame_labels, reach = np.ones(n), np.full(n, GUIDE_REACH)
+        for a, b in segs:
+            frame_labels[a:b], slack = guide_labels(period[a:b], guide[a:b], away[a:b], labels, rpm_of_period)
+            reach[a:b] += slack
+        seg_labels = np.array([float(np.median(frame_labels[a:b])) for a, b in segs])
+        info.update({"segments": len(segs), "guided": True})
+    else:
+        seg_labels, found = interpret(segs, period, z, times, hints, ratios, rpm_of_period)
+        info.update(found)
+    if guide is None and _assumes(hints):
         free, _ = interpret(segs, period, z, times, {**hints, "kind": ""}, ratios, rpm_of_period)
         size = np.array([b - a for a, b in segs])
         order = np.argsort(seg_labels / free)
@@ -662,16 +727,21 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
                 factor = 1.0
         info["assumed_factor"] = round(factor, 3) if abs(np.log(factor)) > 0.01 else 0.0
     size = np.array([b - a for a, b in segs], float)
-    rare = np.array([n_cyl > 0 and m % n_cyl != 0 and label_prior(m, n_cyl) <= RARE_ORDER for m in seg_labels])
+    rare = np.array([guide is None and n_cyl > 0 and m % n_cyl != 0 and label_prior(m, n_cyl) <= RARE_ORDER for m in seg_labels])
     if size[rare].sum() > 0.5 * size.sum():
         info["rare_order"] = float(max(set(seg_labels[rare]), key=lambda m: size[rare & (seg_labels == m)].sum()))
     strength = ndimage.median_filter(sal[np.arange(n), path], SAL_SPAN, mode="nearest")
     for (a, b), m in zip(segs, seg_labels):
-        rpm[a:b] = rpm_of_period / (period[a:b] * m)
+        rpm[a:b] = rpm_of_period / (period[a:b] * (m if guide is None else frame_labels[a:b]))
         conf[a:b] = np.maximum(1.0 - np.exp(-np.maximum(z[a:b] - VOICE_Z, 0.0) / 4.0),
                                np.clip((strength[a:b] - SAL_FLOOR) / (SAL_FULL - SAL_FLOOR), 0.0, 1.0))
     faint = strength < SAL_FLOOR
+    if guide is not None:
+        faint |= ~(np.abs(np.log2(rpm, where=np.isfinite(rpm), out=np.full(n, np.inf)) - guide) <= reach)
     rpm[faint], conf[faint] = np.nan, 0.0
+    if guide is not None:
+        fill = ~np.isfinite(rpm) & ~off & (away <= GUIDE_FILL_S)
+        rpm[fill], conf[fill] = 2.0 ** guide[fill], GUIDE_FILL_CONF
     kind, ok = hints.get("kind"), np.isfinite(rpm)
     if kind in ("idle", "cold_start") and ok.any():
         if kind == "cold_start":

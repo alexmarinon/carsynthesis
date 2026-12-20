@@ -605,3 +605,42 @@ def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg
                 max_shift=float(np.expm1(np.max(np.abs(ends)))),
                 sources=sorted({str(s.win.track.id) for s in chain if s.win.track.id is not None}))
     return {"audio": audio.astype(np.float32), "sr": sr, "n_cycles": n_cycles, "meta": meta}
+
+
+EXTEND_KEEP = 0.3             # extending a loop to a higher RPM: this share (in dB) of its spectral envelope stays where
+EXTEND_SMOOTH_OCT = 1 / 3     # it was, measured over bands this wide, and is corrected by at most
+EXTEND_LIMIT_DB = 18.0        # this much
+
+
+def _envelope_db(x: np.ndarray, sr: int) -> tuple:
+    """(frequencies, smoothed power in dB) of a loop, on its own FFT grid."""
+    power = np.abs(np.fft.rfft(x)) ** 2
+    f = np.fft.rfftfreq(len(x), 1.0 / sr)
+    lf = np.log2(np.maximum(f, 1.0))
+    grid = np.arange(np.log2(20.0), np.log2(sr / 2.0), EXTEND_SMOOTH_OCT / 4)
+    csum = np.concatenate([[0.0], np.cumsum(power)])
+    lo = np.searchsorted(lf, grid - EXTEND_SMOOTH_OCT / 2, side="right")
+    hi = np.searchsorted(lf, grid + EXTEND_SMOOTH_OCT / 2, side="right")
+    ok = hi > lo
+    band = (csum[hi[ok]] - csum[lo[ok]]) / (hi[ok] - lo[ok])
+    return f, np.interp(lf, grid[ok], 10 * np.log10(band + 1e-20))
+
+
+def extend_loop(audio: np.ndarray, sr: int, n_cycles: int, rpm: float, target: float, min_s: float,
+                cycle_revs: float = 2.0) -> tuple:
+    """A loop at `target` RPM made from a loop recorded at a lower RPM: (audio, whole engine cycles).
+
+    Played faster, every harmonic moves up with the RPM, and so would the resonances of exhaust, body and room,
+    which in the car stay where they are. So part of the loop's spectral envelope is put back in place. This is
+    an extrapolation: it has the pitch of the target RPM and the tone of the lower one."""
+    x = np.asarray(audio, np.float64)
+    ratio = float(target) / float(rpm)
+    reps = max(1, int(np.ceil(min_s * ratio * sr / len(x))))
+    cycles = int(n_cycles) * reps
+    n = int(round(cycles * 60.0 * cycle_revs / float(target) * sr))
+    y = signal.resample(np.tile(x, reps), n)
+    f0, e0 = _envelope_db(x, sr)
+    f1, e1 = _envelope_db(y, sr)
+    gain = np.clip(EXTEND_KEEP * (np.interp(f1, f0, e0) - e1), -EXTEND_LIMIT_DB, EXTEND_LIMIT_DB)
+    out = np.fft.irfft(np.fft.rfft(y) * 10.0 ** (gain / 20.0), n)
+    return out * np.sqrt(np.mean(x ** 2) / (np.mean(out ** 2) + 1e-20)), cycles

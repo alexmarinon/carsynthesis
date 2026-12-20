@@ -51,12 +51,13 @@ def cmd_new(a) -> int:
 def cmd_check(a) -> int:
     man = manifest.load(Path(a.car_dir))
     print(f"{man.name}: {man.engine.layout}, {man.engine.cylinders} cyl, idle {man.engine.idle_rpm:.0f}, redline {man.engine.redline_rpm:.0f}")
+    wide = max(len(c.label) for c in man.clips)
     for c in man.clips:
         info = audio_io.probe(man.clip_path(c))
         if c.use and (c.trim or info["duration"] < 2 * audio_io.MIN_CLIP_S):
             audio_io.decode_kept(man.clip_path(c), c.file, c.trim)
         rate = f"{info['bit_rate'] // 1000} kbps" if info["bit_rate"] else "?"
-        print(f"  {c.file:40s} {c.position:11s} {c.kind:10s} {info['duration']:6.1f} s  {info['codec']} {rate} {info['channels']} ch"
+        print(f"  {c.label:{wide}s}  {c.position:11s} {c.kind:10s} {info['duration']:6.1f} s  {info['codec']} {rate} {info['channels']} ch"
               + ("" if c.use else "  (unused)"))
     return 0
 

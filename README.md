@@ -14,7 +14,9 @@ The method is fixed: the same recordings and the same `car.yaml` give the same l
 1. Open a Claude Code session on this repository.
 2. Upload the recordings and say, for each one, **where the microphone was** and **what the engine was
    doing**. Add anything you know about RPM ("held at 3000", "idles at 900 warm, about 1300 cold",
-   "revved to about 6000", "limiter cuts at 6800").
+   "revved to about 6000", "limiter cuts at 6800"). One recording can hold several things (the audio of
+   a video with a cold start, an idle and some revs): give the time of each part, as in "0:10-0:15 cold
+   start, 0:18-0:25 idle from the rear".
 3. Name the car, or give the engine layout, idle and redline.
 
 Claude follows the runbook in `CLAUDE.md`: it files the recordings under `cars/<slug>/raw/`, writes
@@ -92,7 +94,16 @@ clips:
     kind: rev
     trim: [2.0, 21.5]                     # seconds of the file to keep
     anchors: [[4.2, 3000]]                # known RPM at a known time of the file
+    # guide: true                         # the anchors are the RPM curve itself; the tracker only refines it
     checked: true                         # the RPM overlay of this clip was compared with its spectrogram
+  - file: raw/walkaround_video.mp3        # one recording, several parts: list it once per part,
+    position: exhaust                     # each with its own trim; parts may not overlap
+    kind: cold_start
+    trim: [10, 17]
+  - file: raw/walkaround_video.mp3
+    position: exhaust
+    kind: idle
+    trim: [18, 25]
   - file: raw/interior_idle.mp3
     position: interior
     kind: idle
@@ -113,6 +124,7 @@ output:
   format: wav           # wav | flac
   level: smooth         # smooth | natural | equal
   export: [beamng]      # optional: beamng | sfz | source
+  extend: true          # optional: loops above the highest recorded RPM, made from the top loop (always grade B)
 
 derive:
   - position: interior
@@ -145,6 +157,11 @@ cars/<slug>/out/
   of the two is short near an RPM the builder fills in from the other and says how much.
 - With `rpms: auto`, loops sit on the `step` grid and at every RPM a `hold` recording sits at; a grid
   RPM within 6 % of a held one gives way to it (4000 becomes 4010), for every position.
+- With `extend: true`, RPMs above the highest recorded loop of a throttle state (up to the redline with
+  `rpms: auto`, at most three times that loop's RPM) get a loop made from it: played faster, with part of its
+  spectral envelope put back so the resonances do not climb with the pitch. Such a loop has the pitch of its
+  RPM and the tone of the lower one; it is graded B and `loops.json` names the RPM it comes from
+  (`extended_from`). Recordings at those RPMs are always better.
 - Grades: **A** ship, **B** listen first, **C** do not ship. Each grade lists its reasons (seam, pitch,
   too little recording near that RPM, source pitched too far, too few different engine cycles, mostly
   material of the other throttle state, low tracking confidence, derived, or drawn from a recording

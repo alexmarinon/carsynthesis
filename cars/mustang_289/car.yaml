@@ -1,0 +1,145 @@
+car:
+  name: Ford Mustang 289 1965
+  slug: mustang_289
+
+engine:
+  layout: v8_cross
+  cylinders: 8
+  idle_rpm: 700
+  redline_rpm: 6200
+
+clips:
+  - file: raw/Mustang_1965_V8_289_-_perfect_exhaust_sound.mp3
+    position: exhaust
+    kind: cold_start
+    trim: [11.0, 19.5]
+    rpm_hint: {min: 600, max: 1900}
+    anchors: [[18.8, 900], [19.4, 865]]
+    guide: true
+    notes: "0:10-0:15 cold start. The engine fires at 14.9 s and settles by 19.5 s; the firing line reads 59-61 Hz at 18.8 s."
+  - file: raw/Mustang_1965_V8_289_-_perfect_exhaust_sound.mp3
+    position: exhaust
+    kind: idle
+    trim: [19.5, 22.3]
+    rpm_hint: {min: 720, max: 980}
+    anchors: [[20.0, 850], [22.0, 845]]
+    guide: true
+    notes: "0:18-0:25 rear idle, first part: about 850 rpm by the spacing of its harmonics"
+  - file: raw/Mustang_1965_V8_289_-_perfect_exhaust_sound.mp3
+    position: exhaust
+    kind: idle
+    trim: [22.9, 25.3]
+    rpm_hint: {min: 520, max: 700}
+    notes: "0:18-0:25 rear idle, after the RPM drops at 22.5 s: about 610 rpm"
+  - file: raw/Mustang_1965_V8_289_-_perfect_exhaust_sound.mp3
+    position: exhaust
+    kind: driving
+    trim: [26.6, 30.1]
+    rpm_hint: {min: 1300, max: 1900}
+    anchors: [[27.2, 1564], [28.2, 1644], [28.9, 1681], [29.7, 1700]]
+    guide: true
+    notes: "0:26-0:30 constant acceleration into distance from behind"
+  - file: raw/Mustang_1965_V8_289_in_action.mp3
+    position: exterior
+    kind: hold
+    trim: [0.1, 5.0]
+    rpm_hint: {min: 600, max: 820}
+    notes: "0:00-0:05 low speed fly by: firing line at 46-50 Hz throughout, so a steady 700 rpm or so"
+  - file: raw/Mustang_1965_V8_289_in_action.mp3
+    position: exterior
+    kind: hold
+    trim: [10.0, 15.0]
+    rpm_hint: {min: 600, max: 820}
+    notes: "0:10-0:15 low speed from side"
+  - file: raw/Mustang_1965_289_V8_bretagne.mp3
+    position: exterior
+    kind: idle
+    trim: [0.5, 11.3]
+    rpm_hint: {min: 860, max: 1160}
+    notes: "0:00-0:10 idle from front: about 1010 rpm"
+  - file: raw/Mustang_1965_289_V8_bretagne.mp3
+    position: exhaust
+    kind: rev
+    trim: [12.0, 25.3]
+    rpm_hint: {min: 1500, max: 4200}
+    anchors: [[12.1, 1955], [12.2, 2165], [12.3, 2330], [12.4, 2465], [12.5, 2410], [12.6, 2290], [12.7, 2165],
+              [12.8, 2045], [12.9, 1930], [13, 1825], [13.1, 1735], [13.2, 1705], [13.3, 1745], [13.4, 1865],
+              [13.5, 2030], [13.6, 2205], [13.7, 2400], [13.8, 2630], [13.9, 2850], [14, 3045], [14.1, 3250],
+              [14.2, 3370], [14.3, 3355], [14.4, 3130], [14.5, 3095], [14.6, 2825], [14.7, 2600], [14.8, 2500],
+              [14.9, 2320], [15, 2235], [15.1, 2210], [15.2, 2295], [15.3, 2490], [15.4, 2735], [15.5, 2945],
+              [15.6, 3130], [15.7, 3370], [15.8, 3585], [15.9, 3740], [16, 3730], [16.1, 3555], [16.2, 3425],
+              [16.3, 3145], [16.4, 2985], [16.5, 2825], [16.6, 2640], [16.7, 2490], [16.8, 2490], [16.9, 2625],
+              [17, 2905], [17.1, 3165], [17.2, 3445], [17.3, 3595], [17.4, 3685], [17.5, 3460], [17.6, 3330],
+              [17.7, 3070], [17.8, 3000], [17.9, 2735], [18, 2550], [18.1, 2425], [18.2, 2400], [18.3, 2440],
+              [18.4, 2535], [18.5, 2660], [18.6, 2755], [18.7, 2870], [18.8, 2965], [18.9, 3045], [19, 3110],
+              [19.1, 3120], [19.2, 3025], [19.3, 2860], [19.4, 2715], [19.5, 2540], [19.6, 2405], [19.7, 2255],
+              [19.8, 2140], [19.9, 2095], [20, 2530], [20.1, 3045], [20.2, 2990], [20.3, 2665], [20.4, 2530],
+              [20.5, 2570], [20.6, 2565], [20.7, 2845], [20.8, 2745], [20.9, 2580], [21, 2455], [21.1, 2245],
+              [21.2, 2195], [21.3, 2100], [21.4, 2320], [21.5, 2670], [21.6, 2685], [21.7, 2490], [21.8, 2330],
+              [21.9, 2160], [22, 2085], [22.1, 1980], [22.2, 2060], [22.3, 2315], [22.4, 2640], [22.5, 2640],
+              [22.6, 2555], [22.7, 2380], [22.8, 2250], [22.9, 2140], [23, 2030], [23.1, 2155], [23.2, 2425],
+              [23.3, 2695], [23.4, 2720], [23.5, 2540], [23.6, 2395], [23.7, 2205], [23.8, 2140], [23.9, 2020],
+              [24, 1885], [24.1, 1970], [24.2, 2215], [24.3, 2530], [24.4, 2675], [24.5, 2500], [24.6, 2370],
+              [24.7, 2140], [24.8, 2040], [24.9, 1980], [25, 2190], [25.1, 2565], [25.2, 2860]]
+    guide: true
+    notes: "0:12-0:25 periodic revs from rear stationary. Guide: a comb search along the revs by an independent analysis, scaled by the idle before them (1025 rpm, firing line at 68 Hz)."
+  - file: raw/1965_Shelby_GT350_exhaust_sound_on_a_cold_morning.mp3
+    position: exhaust
+    kind: idle
+    trim: [0.2, 6.9]
+    rpm_hint: {min: 600, max: 810}
+    anchors: [[1.0, 700], [6.0, 700]]
+    guide: true
+    notes: "0:00-0:10 idle from rear: about 700 rpm, loping (firing line at 47 Hz, harmonics 5.9 Hz apart). A burst of noise at 7.0-7.6 s is cut."
+  - file: raw/Ford_Mustang_1965_V8_sound.mp3
+    position: exhaust
+    kind: idle
+    trim: [11.6, 14.3]
+    rpm_hint: {min: 690, max: 930}
+    anchors: [[12.5, 810], [13.5, 805]]
+    guide: true
+    notes: "not described by the user: the idle after the start, about 810 rpm (firing line at 54 Hz, harmonics 6.7 Hz apart)"
+  - file: raw/Ford_Mustang_1965_V8_sound.mp3
+    position: exhaust
+    kind: rev
+    trim: [14.3, 27.9]
+    rpm_hint: {min: 780, max: 6500}
+    anchors: [[14.4, 910], [14.5, 925], [14.6, 925], [14.7, 1010], [14.8, 1115], [14.9, 1225], [15, 1380],
+              [15.1, 1530], [15.2, 1620], [15.3, 1700], [15.4, 1730], [15.5, 1765], [15.6, 1800], [15.7, 1820],
+              [15.8, 1820], [15.9, 1840], [16, 1985], [16.1, 2145], [16.2, 2280], [16.3, 2385], [16.4, 2430],
+              [16.5, 2460], [16.6, 2480], [16.7, 2525], [16.8, 2555], [16.9, 2555], [17, 2585], [17.1, 2635],
+              [17.2, 2645], [17.3, 2665], [17.4, 2655], [17.5, 2665], [17.6, 2665], [17.7, 2685], [17.8, 2685],
+              [17.9, 2645], [18, 2645], [18.1, 2665], [18.2, 2695], [18.3, 2725], [18.4, 2765], [18.5, 2775],
+              [18.6, 2795], [18.7, 2810], [18.8, 2810], [18.9, 2785], [19, 2785], [19.1, 2810], [19.2, 2820],
+              [19.3, 2850], [19.4, 2860], [19.5, 2885], [19.6, 2895], [19.7, 2905], [19.8, 2905], [19.9, 2905],
+              [20, 2930], [20.1, 2955], [20.2, 3050], [20.3, 3270], [20.4, 3510], [20.5, 3780], [20.6, 3985],
+              [20.7, 4155], [20.8, 4275], [20.9, 4290], [21, 4325], [21.1, 4345], [21.2, 4365], [21.3, 4365],
+              [21.4, 4325], [21.5, 4345], [21.6, 4470], [21.7, 5060], [21.8, 5630], [21.9, 5990], [22, 6165],
+              [22.1, 6060], [22.2, 5820], [22.3, 5470], [22.4, 5120], [22.5, 4795], [22.6, 4530], [22.7, 4620],
+              [22.8, 4875], [22.9, 5295], [23, 5770], [23.1, 6060], [23.2, 6165], [23.3, 6110], [23.4, 5915],
+              [23.5, 5585], [23.6, 5250], [23.7, 5205], [23.8, 5450], [23.9, 5270], [24, 5185], [24.1, 5515],
+              [24.2, 5470], [24.3, 5405], [24.4, 5725], [24.5, 5655], [24.6, 5335], [24.7, 5040], [24.8, 4995],
+              [24.9, 5515], [25, 5540], [25.1, 5250], [25.2, 4935], [25.3, 4605], [25.4, 4310], [25.5, 4050],
+              [25.6, 3795], [25.7, 3540], [25.8, 3340], [25.9, 3170], [26, 2940], [26.1, 2765], [26.2, 2585],
+              [26.3, 2405], [26.4, 2245], [26.5, 2130], [26.6, 1985], [26.7, 1865], [26.8, 1755], [26.9, 1690],
+              [27, 1560], [27.1, 1495], [27.2, 1410], [27.3, 1335], [27.4, 1260], [27.5, 1215], [27.6, 1165],
+              [27.7, 1120], [27.8, 1065]]
+    guide: true
+    notes: "0:20-0:25 revs from rear, with the rise from idle before them and the fall to idle after. Guide: the firing line followed without a break from the idle at 14 s (54 Hz) to 172 Hz at 17 s, 290 Hz at 21 s and 360-410 Hz in the revs; an independent analysis gives the same curve."
+  - file: raw/Ford_Mustang_1965_V8_sound.mp3
+    position: exhaust
+    kind: idle
+    trim: [28.2, 32.0]
+    rpm_hint: {min: 840, max: 1140}
+    anchors: [[28.5, 990], [31.5, 975]]
+    guide: true
+    notes: "not described by the user: the idle the revs come down to, about 985 rpm (harmonics 8.2 Hz apart)"
+
+output:
+  rpms: [750, 1000, 1250, 1500, 1750, 2000, 2250, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000]
+  loads: ["on", "off"]
+  loop_seconds: [2.0, 4.0]
+  sample_rate: 48000
+  bit_depth: 24
+  format: wav
+  level: smooth

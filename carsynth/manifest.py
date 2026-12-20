@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -99,10 +100,18 @@ class Clip:
     anchors: list = field(default_factory=list)
     use: bool = True
     checked: bool = False
+    guide: bool = False         # the anchors are the RPM curve; the tracker only refines it
+    shared: bool = False        # the file holds other clips as well; `trim` says which part of it this one is
 
     @property
     def id(self) -> str:
-        return _ascii_id(Path(self.file).stem) or "clip_" + hashlib.sha1(self.file.encode()).hexdigest()[:8]
+        part = " " + "-".join(f"{v:g}".replace(".", "p") for v in self.trim) + "s" if self.shared else ""
+        return _ascii_id(Path(self.file).stem + part) or "clip_" + hashlib.sha1((self.file + part).encode()).hexdigest()[:8]
+
+    @property
+    def label(self) -> str:
+        """The clip as messages name it: its file, and the part of it when the file holds several clips."""
+        return f"{self.file} [{self.trim[0]:g}-{self.trim[1]:g} s]" if self.shared else self.file
 
     @property
     def start(self) -> float:
@@ -126,6 +135,7 @@ class Output:
     level: str = "smooth"
     peak_dbfs: float = -1.0
     presets: tuple = ()
+    extend: bool = False
 
 
 @dataclass
@@ -272,7 +282,7 @@ def _load(path: Path) -> Manifest:
     clips = []
     for i, c in enumerate(_require(raw, "clips", "car.yaml")):
         where = f"clips[{i}]"
-        _known(c, ("file", "position", "kind", "notes", "trim", "rpm_hint", "anchors", "use", "checked"), where)
+        _known(c, ("file", "position", "kind", "notes", "trim", "rpm_hint", "anchors", "guide", "use", "checked"), where)
         pos, kind = str(_require(c, "position", where)), str(_require(c, "kind", where))
         if pos not in POSITIONS:
             raise ManifestError(f"{where}: position '{pos}' not in {POSITIONS}")
@@ -298,24 +308,42 @@ def _load(path: Path) -> Manifest:
         if trim and any(not trim[0] <= t <= trim[1] for t, _ in anchors):
             raise ManifestError(f"{where}: an anchor lies outside trim {list(trim)}; anchor times count from the start of "
                                 "the file, not of the trimmed part")
-        for key in ("use", "checked"):
+        for key in ("use", "checked", "guide"):
             if not isinstance(c.get(key, True), bool):
                 raise ManifestError(f"{where}: {key} must be true or false")
+        if c.get("guide") and not anchors:
+            raise ManifestError(f"{where}: guide: true needs anchors; they are the RPM curve the track follows")
         clip = Clip(str(_require(c, "file", where)), pos, kind, str(c.get("notes", "")), trim, lo, hi,
-                    anchors, bool(c.get("use", True)), bool(c.get("checked", False)))
+                    anchors, bool(c.get("use", True)), bool(c.get("checked", False)), bool(c.get("guide", False)))
         if not (path.parent / clip.file).exists():
             raise ManifestError(f"{where}: file not found: {clip.file}")
         clips.append(clip)
+    by_file = {}
+    for i, c in enumerate(clips):
+        by_file.setdefault(os.path.normpath(c.file), []).append((i, c))
+    for parts in by_file.values():
+        if len(parts) < 2:
+            continue
+        for i, c in parts:
+            if c.trim is None:
+                raise ManifestError(f"clips[{i}]: {c.file} is listed {len(parts)} times; every entry then needs "
+                                    "trim: [start_s, end_s] to say which part of the recording it is")
+            c.shared = True
+        parts = sorted(parts, key=lambda p: p[1].trim)
+        for (i, a), (j, b) in zip(parts, parts[1:]):
+            if b.trim[0] < a.trim[1]:
+                raise ManifestError(f"clips[{i}] and clips[{j}]: the parts {list(a.trim)} and {list(b.trim)} of {a.file} "
+                                    "overlap; a stretch of a recording can belong to one clip only")
     ids = [c.id for c in clips]
     dup = {i for i in ids if ids.count(i) > 1}
     if dup:
-        same = "; ".join(" and ".join(c.file for c in clips if c.id == i) for i in sorted(dup))
+        same = "; ".join(" and ".join(c.label for c in clips if c.id == i) for i in sorted(dup))
         raise ManifestError(f"clip file names must differ in their letters and digits: {same}")
     if not any(c.use for c in clips):
         raise ManifestError("car.yaml lists no recording to use (clips is empty, or every clip has use: false)")
     o = raw.get("output") or {}
     _known(o, ("rpms", "spacing", "step", "semitones", "loads", "positions", "loop_seconds", "sample_rate", "bit_depth",
-               "format", "level", "peak_dbfs", "export"), "output")
+               "format", "level", "peak_dbfs", "export", "extend"), "output")
     loop_s = o.get("loop_seconds", [2.0, 4.0])
     loads = o.get("loads", LOADS)
     loads = tuple({True: "on", False: "off"}.get(v, v) if isinstance(v, bool) else str(v)
@@ -333,7 +361,9 @@ def _load(path: Path) -> Manifest:
                  positions=wanted, sample_rate=int(o.get("sample_rate", 48000)),
                  bit_depth=int(o.get("bit_depth", 24)), format=str(o.get("format", "wav")).lower(),
                  min_s=float(loop_s[0]), max_s=float(loop_s[1]), level=str(o.get("level", "smooth")),
-                 peak_dbfs=float(o.get("peak_dbfs", -1.0)))
+                 peak_dbfs=float(o.get("peak_dbfs", -1.0)), extend=o.get("extend", False))
+    if not isinstance(out.extend, bool):
+        raise ManifestError("output.extend must be true or false")
     if out.level not in LEVEL_MODES:
         raise ManifestError(f"output.level '{out.level}' not in {LEVEL_MODES}")
     if out.bit_depth not in (16, 24, 32) or out.format not in ("wav", "flac"):
@@ -394,6 +424,7 @@ output:
   format: wav
   level: smooth           # smooth | natural | equal
   # export: [beamng]      # extra packages next to the plain loops: beamng | sfz | source
+  # extend: true          # also build loops above the highest recorded RPM, up to the redline, from the top loop
 
 # derive:                 # fill a microphone position that was not recorded across the RPM range
 #   - position: interior

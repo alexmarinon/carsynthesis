@@ -237,3 +237,49 @@ def test_an_id_does_not_depend_on_how_the_name_is_normalised_and_stays_short():
     assert manifest._ascii_id(unicodedata.normalize("NFD", name)) == manifest._ascii_id(name) == "gareji_aidoringu"
     long_a, long_b = manifest._ascii_id("\u6392\u6c14" * 60 + "a"), manifest._ascii_id("\u6392\u6c14" * 60 + "b")
     assert len(long_a) <= manifest.ID_MAX and long_a != long_b
+
+
+PARTS = """
+car: {name: Test Car}
+engine: {layout: v8_cross, idle_rpm: 700, redline_rpm: 6500}
+clips:
+  - {file: raw/a.mp3, position: exhaust, kind: cold_start, trim: [10, 15]}
+"""
+
+
+def test_a_recording_listed_more_than_once_is_read_as_parts_with_ids_and_labels_of_their_own(tmp_path):
+    body = PARTS + ("  - {file: raw/a.mp3, position: exhaust, kind: idle, trim: [15, 25.5]}\n"
+                    "  - {file: ./raw/a.mp3, position: exterior, kind: driving, trim: [26, 30], anchors: [[27, 1500]]}\n")
+    man = manifest.load(write_car(tmp_path, body))
+    assert [c.id for c in man.clips] == ["a_10_15s", "a_15_25p5s", "a_26_30s"]
+    assert [c.label for c in man.clips] == ["raw/a.mp3 [10-15 s]", "raw/a.mp3 [15-25.5 s]", "./raw/a.mp3 [26-30 s]"]
+    assert man.clips[2].anchors == [(27.0, 1500.0)] and man.clips[2].start == 26.0
+    (tmp_path / "car.yaml").write_text(PARTS)
+    alone = manifest.load(tmp_path).clips[0]
+    assert (alone.id, alone.label, alone.shared) == ("a", "raw/a.mp3", False)
+
+
+@pytest.mark.parametrize("second,needle", [
+    ("{file: raw/a.mp3, position: exhaust, kind: idle}", "listed 2 times"),
+    ("{file: raw/a.mp3, position: exhaust, kind: idle, trim: [14.5, 20]}", "overlap"),
+    ("{file: raw/a.mp3, position: exhaust, kind: idle, trim: [2, 11]}", "overlap"),
+])
+def test_parts_of_one_recording_need_a_trim_each_and_may_not_overlap(tmp_path, second, needle):
+    write_car(tmp_path, PARTS + "  - " + second + "\n")
+    with pytest.raises(manifest.ManifestError, match=needle):
+        manifest.load(tmp_path)
+
+
+def test_parts_whose_times_differ_only_in_where_the_point_sits_keep_distinct_ids(tmp_path):
+    body = PARTS.replace("trim: [10, 15]", "trim: [5.5, 10]") + "  - {file: raw/a.mp3, position: exhaust, kind: idle, trim: [5, 5.1]}\n"
+    assert [c.id for c in manifest.load(write_car(tmp_path, body)).clips] == ["a_5p5_10s", "a_5_5p1s"]
+
+
+def test_guide_is_read_and_needs_anchors(tmp_path):
+    man = manifest.load(write_car(tmp_path, GOOD.replace("anchors: [[1.5, 3000]]", "anchors: [[1.5, 3000]], guide: true")))
+    assert man.clips[0].guide is True
+    (tmp_path / "car.yaml").write_text(GOOD)
+    assert manifest.load(tmp_path).clips[0].guide is False
+    (tmp_path / "car.yaml").write_text(GOOD.replace(", anchors: [[1.5, 3000]]", ", guide: true"))
+    with pytest.raises(manifest.ManifestError, match="guide: true needs anchors"):
+        manifest.load(tmp_path)

@@ -68,10 +68,27 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    reach the redline. When the description says otherwise (a pull from 3000, a soft limiter at 4500), set
    `rpm_hint`; a stated range overrides the assumption.
 
+   A recording that holds several things (the audio of a video: a cold start, then an idle, then revs) is
+   listed once per part, each entry with its own `position`, `kind` and `trim`; the parts may not overlap.
+   The report and every message then name the part (`raw/video.mp3 [18-25 s]`). A time such as 0:26 is
+   written 26. Times a user gives for a video are rough: look at the spectrogram and move each `trim` to
+   where the part really begins and ends (an engine firing, a camera cut, a step in RPM), and say so.
+
    `trim: [start_s, end_s]` and `anchors: [[time_s, rpm], ...]` are in seconds from the start of the file,
    the time axis the report and every warning use. An anchor must be right to within about 5 %: one that
    is 10-25 % off pulls the whole clip to a wrong ratio. A figure the user remembers roughly ("revved to
    about 6000") is not an anchor; idle before a blip, a tachometer reading or a limiter are.
+
+   `guide: true` turns a clip's `anchors` into its RPM curve: a smooth line through them, level before the
+   first and after the last, decides the engine order frame by frame, and the tracker only refines the RPM
+   around it. It is for recordings the tracker cannot hold even with anchors (audio from videos, rooms and
+   exhausts with a strong fixed resonance) whose RPM can be read off the spectrum instead: in a steady
+   stretch the spacing of neighbouring harmonics is the engine-cycle frequency (RPM / 120 for a four-stroke),
+   and through a rev the firing line (RPM x cylinders / 120 Hz) can be followed frame by frame once a steady
+   stretch has shown which line it is. The guide must stay within about 5 % of the truth: a point every
+   0.1-0.2 s through quick blips, a few on slow or steady stretches. A guide that is a whole ratio off is
+   followed without complaint, so a guided clip is held in doubt until it is `checked`, and what the guide
+   rests on belongs in the clip's `notes`.
 
 3. **Check the tracking before building anything.**
 
@@ -113,6 +130,8 @@ do not process real recordings until it prints `SELFTEST PASSED`.
      or the track is at a wrong ratio; if the hint is right, add `anchors`.
    - "the anchor ... was not used": the engine is not tracked at that time. Check the time (file time, not
      time after the trim) or move the anchor onto a tracked part.
+   - "The RPM of this clip follows the anchors in car.yaml (guide: true)": always shown on a guided clip. Its
+     loops stay at B until the overlay has been compared with the spectrogram and the clip is `checked`.
    - "sudden jumps": the line steps between harmonics somewhere. Find the step in the overlay and anchor
      either side of it.
    - "repeats more slowly than the tracker can follow": a big single or twin idling very low; the idle is
@@ -156,12 +175,20 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    gives way to it, for every position (4000 becomes 4010). The log and the report list requested RPMs and
    positions that were not built and recordings no loop draws on.
 
+   When the recordings stop well below the redline and the user needs loops across the range (a game that
+   interpolates between them), set `output.extend: true`: every RPM above the highest recorded loop of a
+   throttle state, up to three times its RPM, gets a loop made from that one. These are extrapolations,
+   graded B with the reason "extended from the ... rpm loop"; say which RPMs are recorded and which are
+   extended when delivering, and ask for a recording that goes higher.
+
 5. **Deliver** the zip in `cars/<slug>/out/` (named `<car.slug>_loops.zip` after the slug in `car.yaml`;
    it holds the loops, start samples, exports, `loops.json` and the report) and `report.html` to the user,
    and state plainly how many loops are A / B / C and which RPM ranges are missing.
 
 6. **Commit** `cars/<slug>/car.yaml` and `cars/<slug>/raw/`. `work/` and `out/` are build products and stay
-   untracked.
+   untracked. Recordings that are not the user's own (audio taken from other people's videos) do not go
+   into a public repository: commit `car.yaml` only, keep `raw/` out with a line in `.gitignore`, and tell
+   the user that the recordings have to be uploaded again for a rebuild.
 
 ## Rules
 
@@ -177,7 +204,8 @@ do not process real recordings until it prints `SELFTEST PASSED`.
   its RPM with a narrow `rpm_hint`; such a cold or fast idle gets its loop next to the one at the car's
   idle, so a position can have two idle loops. On- and off-throttle RPMs within 6 % of an idle loop give
   way to it. `loops.json` has the exact RPM of every loop.
-- Derived positions (`derive:` in `car.yaml`) are an approximation and are always graded B.
+- Derived positions (`derive:` in `car.yaml`) and loops extended above the recorded range (`output.extend`)
+  are approximations and are always graded B.
 
 ## Layout
 
