@@ -189,13 +189,14 @@ that much, or start the idle loop that much quieter, for a crossfade without a s
 `carsynth simulate cars/<slug>` renders the recordings of an engine described in `cars/<slug>/virtual.yaml` (firing order,
 header pipe lengths per cylinder, turbo, exhaust length, muffler, RPMs) and writes a `car.yaml` for them; `carsynth build`
 then makes loops from them like from any upload. `cars/subaru_sti/virtual.yaml` is an example: its unequal header pipes are
-what makes it rumble. A simulated car has exact RPM and a clean, even ladder, but it is a model, not the car: grades say
+what makes it rumble. The engine's character comes from the header lengths alone, not from the layout name: for a cross-plane
+V8 make the pipes of one bank 0.3 to 0.6 m longer than those of the other, or it sounds as even as a flat-plane one. A simulated car has exact RPM and a clean, even ladder, but it is a model, not the car: grades say
 that a loop is technically sound, not that it sounds like the real one. Recordings of the car always beat it. A new
 `simulate` overwrites `car.yaml`.
 
 A real exhaust never makes the same sound twice, and an engine that does is heard as a synthesizer. So no two combustions
 of the model are alike, the gas they push out is turbulent, and pipes, tailpipes, muffler skin, engine and air box are
-heard in a yard and not in a void. How much of the sound repeats was set by recordings of three real engines: under load
+heard in a yard and not in a void; the place adds no colour that stays put while the revs move, as a honk would. How much of the sound repeats was set by recordings of three real engines: under load
 the part that comes back every cycle is about 10 dB above the rest below 150 Hz, level with it around 1 kHz and 7 dB
 below it at 1.5 to 4 kHz, and neighbouring cycles are 0.8 alike (an exact copy is 1).
 

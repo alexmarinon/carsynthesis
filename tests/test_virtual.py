@@ -79,6 +79,20 @@ def test_no_two_cycles_are_alike_and_none_is_a_stranger(tmp_path, rpm, load):
     assert 0.4 < np.mean([np.corrcoef(a, b)[0, 1] for a, b in zip(x, x[1:])]) < 0.97
 
 
+def colour(y):
+    """Sixth octaves against the octave around them, 300 Hz to 5 kHz."""
+    p, f = np.abs(np.fft.rfft(y * np.hanning(len(y)))) ** 2, np.fft.rfftfreq(len(y), 1 / virtual.SR)
+    mean = lambda c, w: p[(f > c * 2 ** (-w / 2)) & (f < c * 2 ** (w / 2))].mean()
+    return [10 * np.log10(mean(c, 1 / 6) / mean(c, 1.0)) for c in 300 * 2.0 ** (np.arange(25) / 6)]
+
+
+@pytest.mark.parametrize("position", ["exhaust", "exterior"])
+def test_no_tone_colour_stands_still_while_the_revs_move(tmp_path, position):
+    e = engine(tmp_path)
+    got = np.array([colour(virtual.steady(e, r, 1.0, position, i, 3.0)) for i, r in enumerate((1600.0, 2150.0, 2750.0, 3400.0, 4100.0, 4900.0, 5800.0, 6700.0))])
+    assert got.min(0).max() < 2.0 and got.max(0).min() > -4.0
+
+
 def test_simulate_writes_a_car_the_pipeline_builds(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "log", lambda *_: None)
     engine(tmp_path)
@@ -108,6 +122,7 @@ def test_the_starter_hands_over_to_the_engine_without_a_hole(tmp_path):
 @pytest.mark.parametrize("old, new, why", [("4: 1.05", "5: 1.05", "every cylinder"), ("rpms: [3000]", "rpms: [300]", "between idle and redline"),
                                            ("turbo: true", "trubo: true", "unknown"), ("slug: flat\n", "", "needs"),
                                            ("seconds: 4.0", "positions: [roof]", "positions can be"),
+                                           ("seconds: 4.0", "positions: [exhaust, exhaust]", "each once"),
                                            ("layout: boxer4", "layout: rotary2", "rotary"), ("rpms: [3000]", "rpms: 3000", "list of numbers"),
                                            ("rpms: [3000]", "rpms: [3000, 3000]", "twice"), ("slug: flat", "slug: a/b", "slug"),
                                            ("idle_rpm: 800", "idle_rpm: abc", "number"), ("name: Flat four", "name: [a", "not valid YAML")])
@@ -133,6 +148,20 @@ def test_spool_loops_hold_whole_turns_and_close(tmp_path):
         levels.append(np.std(y))
     assert max(levels) / min(levels) < 1.01
     assert {s["name"] for s in ix["oneshots"]} == {"blow_off", "flutter"}
+    for s in ix["oneshots"]:
+        y, _ = sf.read(tmp_path / "out" / s["file"])
+        p = np.abs(np.fft.rfft(y)) ** 2
+        assert 0.85 < np.abs(y).max() < 0.9 and np.abs(y[-480:]).max() < 0.01
+        assert p.max() < 0.05 * p.sum()                       # air, not a tone
+
+
+def test_a_turbo_with_a_silent_speed_is_refused_and_keeps_the_old_files(tmp_path):
+    (tmp_path / "turbo.yaml").write_text(SPOOL + "seed: 1.0\n")
+    kept = turbo.build(tmp_path)
+    (tmp_path / "turbo.yaml").write_text(SPOOL + "blades: 12\nwhine: 0\nair: 0\n")
+    with pytest.raises(manifest.ManifestError, match="nothing audible"):
+        turbo.build(tmp_path)
+    assert kept.exists()
 
 
 def test_mistakes_in_turbo_yaml_are_named(tmp_path):
@@ -169,6 +198,8 @@ def test_an_exact_clip_is_taken_at_its_word(tmp_path):
     start = next(c for c in man.clips if c.kind == "cold_start")
     t = pipeline.track_clip(man, start)
     k = np.argmax(np.isfinite(t.rpm))
+    at, value = np.array(start.anchors).T
+    assert np.nanmax(np.abs(t.rpm - np.interp(t.times, at, value))) < 1 and np.ptp(value) > 300
     assert abs(t.times[k] - start.anchors[0][0]) < 0.02 and np.isfinite(t.rpm[k:-20]).all() and not t.doubts and not t.warnings
     for bad in ("exact: true, guide: true", "exact: 1"):
         (tmp_path / "car.yaml").write_text(text.replace("exact: true", bad, 1))
@@ -177,3 +208,18 @@ def test_an_exact_clip_is_taken_at_its_word(tmp_path):
     (tmp_path / "car.yaml").write_text(text.replace("[[0, 800], [4.0, 800]]", "[[0, 800]]", 1))
     with pytest.raises(manifest.ManifestError, match="two or more anchors"):
         manifest.load(tmp_path)
+
+
+def test_exact_anchors_step_as_written_and_a_mistyped_time_is_doubted(tmp_path):
+    from dataclasses import replace
+
+    engine(tmp_path)
+    virtual.simulate(tmp_path)
+    man = manifest.load(tmp_path)
+    clip, idle = (next(c for c in man.clips if c.kind == k) for k in ("pull", "idle"))
+    step = pipeline.track_clip(man, replace(clip, anchors=((0, 4000), (2, 4000), (2, 3000), (4, 3000))))
+    assert np.allclose(step.rpm[step.times < 1.95], 4000) and np.allclose(step.rpm[step.times > 2.05], 3000) and not step.doubts
+    late = pipeline.track_clip(man, replace(clip, anchors=((0, 2000), (40, 4000))))
+    assert len(late.doubts) == 1 and "[40, 4000]" in late.doubts[0]
+    cold = pipeline.track_clip(man, replace(idle, anchors=((0, 1300), (4, 1300)), notes="cold"))
+    assert not cold.doubts and pipeline._idle_values(man, [cold], own=True) == [1300.0]

@@ -225,13 +225,13 @@ do not process real recordings until it prints `SELFTEST PASSED`.
 
 `carsynth simulate cars/<slug>` renders steady clips from `cars/<slug>/virtual.yaml` (see `carsynth/virtual.py` for the
 fields, `cars/subaru_sti` for an example) and writes the `car.yaml`; build as usual. Look the engine up: firing order and
-relative header lengths decide its character. Say plainly to the user that the set is simulated and that an A means
+relative header lengths decide its character (a cross-plane V8 burbles only when one bank's pipes are 0.3 to 0.6 m longer). Say plainly to the user that the set is simulated and that an A means
 technically sound, not true to the car; offer to replace or blend it (`layer`) once they have recordings. `raw/` is
 rendered, so it is not committed. Turbo sounds are not part of a car: `carsynth turbo turbos/<slug>` makes them
 from `turbo.yaml`.
 
 When `virtual.py` changes, measure before listening is asked of anyone: energy that repeats every cycle against energy
-that does not, likeness of neighbouring cycles and the third-octave shape, beside the same figures of recorded exhausts
+that does not, likeness of neighbouring cycles, the third-octave shape and bands that stay loud or quiet at every RPM, beside the same figures of recorded exhausts
 (`tests/test_virtual.py` holds the ranges). Too much repetition sounds like a chip, too little like wind.
 
 ## Rules

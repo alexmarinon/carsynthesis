@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -102,11 +102,11 @@ def load(car_dir: Path) -> VirtualEngine:
         raise ManifestError("virtual.yaml: header_m needs the pipe length of every cylinder in firing_order, each named once")
     if e.firing_deg and len(e.firing_deg) != len(e.firing_order):
         raise ManifestError("virtual.yaml: firing_deg needs one angle per cylinder")
-    if not isinstance(e.positions, tuple) or not e.positions or set(e.positions) - set(MIC):
-        raise ManifestError(f"virtual.yaml: positions can be {sorted(MIC)}")
+    if not isinstance(e.positions, tuple) or not e.positions or set(e.positions) - set(MIC) or len(set(e.positions)) != len(e.positions):
+        raise ManifestError(f"virtual.yaml: positions can be {sorted(MIC)}, each once")
     if not 0 < e.idle_rpm < min(e.rpms) or max(e.rpms) > 1.05 * e.redline_rpm:
         raise ManifestError("virtual.yaml: rpms must lie between idle and redline")
-    return e
+    return replace(e, seed=int(e.seed))
 
 
 def _sos(x, fc, kind, order=2):
@@ -197,6 +197,20 @@ def _place(x, src, mic, near, rng, tail_db, shade_hz=None, body=()):
     return signal.oaconvolve(x, np.fft.irfft(h, m) + tail)[:len(x)]
 
 
+def _even(h, most_db=9.0):
+    """Correction (minimum phase) for the broad dips and humps of a response. No two spots around a car share them, and a colour
+    that stays put while the revs move is heard as a box; the tilt and the fine structure of the place remain."""
+    m = len(h)
+    f, p = np.fft.rfftfreq(m, 1 / SR), np.abs(np.fft.rfft(h)) ** 2
+    total, at = np.concatenate([[0.0], np.cumsum(p)]), np.maximum(f, 30.0)
+    mean = lambda octaves: (np.interp(at * 2 ** (octaves / 2), f, total[1:]) - np.interp(at * 2 ** (-octaves / 2), f, total[1:])) / at / (2 ** (octaves / 2) - 2 ** (-octaves / 2))
+    db = np.clip(10 * np.log10(mean(2.0) / mean(1 / 6)), -most_db, most_db) * np.clip((at - 40.0) / 40.0, 0, 1)
+    c = np.fft.irfft(db / 8.686, m)
+    c[1:m // 2] *= 2
+    c[m // 2 + 1:] = 0
+    return np.fft.irfft(np.exp(np.fft.rfft(c)), m)
+
+
 def _record(y, peaks=1.6, lean=0.10):
     """Microphone and recorder: what stands far above the running level is squeezed, and a push a little more than a pull."""
     y = _sos(y, 28.0, "high", 2)
@@ -268,18 +282,25 @@ def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = 
     x = _pipe(x, e.exhaust_m, c, 0.28 - 0.12 * e.muffler, 420.0)
     hz = np.geomspace(280.0, 1400.0, 7) * (1 + 0.08 * build.standard_normal(7))
     shell = _modes(x, hz, 7.0, build.choice([-1, 1], 7) * (300.0 / hz) ** 0.5)       # the muffler's skin, before its packing
-    x = _absorb(0.25 * x + _scatter(x), 750.0, 0.6, -6.0 * e.muffler)
+    x = _absorb(_scatter(x), 750.0, 0.6, -6.0 * e.muffler)
     x = (1 - e.muffler) * x + e.muffler * _onepole(x, 2600.0)
     push = _onepole(gust, 120.0) * (0.16 + 0.04 * load) * (0.25 + 0.75 * speed)      # the muffler evens the outflow
 
     mic, side = np.array(MIC[position]), np.linspace(-0.55, 0.55, int(e.outlets)) if e.outlets > 1 else np.array([0.3])
     near = min(np.linalg.norm((0.0, w, 0.32) - mic) for w in side)
+    spike = np.zeros(1 << 15)
+    spike[0] = 1.0
+    ways = []
+    for i, w in enumerate(side):                                                     # from the muffler through each tailpipe to the microphone
+        h = _pipe(spike, (0.55 + 0.25 * e.muffler) * (1 + 0.16 * i), c, 0.3, 1500.0)
+        h = 0.07 * h + (h - _onepole(h, 1100.0))                                     # an open tip radiates highs better than lows
+        far = np.linalg.norm((0.0, w, 0.32) - mic) - near
+        ways.append(_place(h, (0.0, w, 0.32), mic, near, build, -12.0, None if far < 0.5 else 160.0, BODY))      # the far one is hidden behind the tail
+    even = _even(sum(ways))
     out = np.zeros(n)
-    for i, w in enumerate(side):
+    for h in ways:
         y = (x * (1 + _wander(n, rng, 0.06)) + peak * push * _eddies(n, rng, 60.0, 1000.0 + 2300.0 * pace)) / np.sqrt(len(side))
-        y = _pipe(y, (0.55 + 0.25 * e.muffler) * (1 + 0.16 * i), c, 0.3, 1500.0)     # tail section behind the muffler
-        y = 0.07 * y + (y - _onepole(y, 1100.0))                                     # an open tip radiates highs better than lows
-        out += _place(y, (0.0, w, 0.32), mic, near, build, -12.0, None, BODY)
+        out += signal.oaconvolve(y, signal.oaconvolve(h, even)[:len(h)])[:n]
     out += 0.10 * _place(shell, AT["shell"], mic, near, build, -10.0, 1500.0)
     hidden = 1.0 if position == "exhaust" else 0.5                                  # seen from the side the bodywork covers the engine bay
     gear = _scatter(tick) + 0.02 * (0.3 + speed) * rng.standard_normal(n)

@@ -35,6 +35,7 @@ HINT_SLACK = 0.07             # octaves a track may leave rpm_hint by, as in the
 PLATEAU_S = 1.0
 PLATEAU_BAND = 0.03
 MIN_TRACKED = 20              # tracked frames below which a clip says nothing about its RPM
+PAST_END_S = 0.25             # an exact anchor this far after the end of a clip is still its end
 SPAN_GAP_S = 0.2              # low-confidence spans closer than this are listed as one
 HINT_PINS = 1.4               # an rpm_hint whose max is under this many times its min (with HINT_SLACK either side,
                               # under 1.5) cannot hold two readings of a clip, so it states one
@@ -152,10 +153,12 @@ def track_clip(man: Manifest, clip: Clip, use_cache: bool = True) -> Tracked:
     cache = work / f"{clip.id}.{_cache_key(man, clip, hints)}.npz"
     if clip.exact:
         times = np.arange(1 + int(len(y) / SR / rpm_tracker.HOP_S)) * rpm_tracker.HOP_S
-        at, value = np.array(sorted(hints["anchors"])).T
+        at, value = np.array(sorted(hints["anchors"], key=lambda a: a[0])).T               # two at one time are a step, as written
         rpm = np.interp(times, at, value, left=np.nan, right=np.nan)
         conf, filled = np.isfinite(rpm).astype(float), np.zeros(len(rpm), bool)
-        notes, remarks = [], []
+        remarks, notes = [], [f"The anchor [{t + clip.start:g}, {r:g}] lies after the end of the recording ({len(y) / SR + clip.start:.1f} s). With "
+                              "exact: true the RPM runs straight towards it, so a mistyped time makes every RPM before it wrong."
+                              for t, r in zip(at, value) if t > len(y) / SR + PAST_END_S]
     elif use_cache and cache.exists():
         z = np.load(cache)
         times, rpm, conf, filled = z["times"], z["rpm"], z["conf"], z["filled"]
@@ -219,7 +222,7 @@ def clip_warnings(man: Manifest, tr: Tracked) -> tuple:
         if ok.sum() < MIN_TRACKED:
             return w + doubt, doubt
     r = tr.rpm[ok]
-    if tr.clip.kind == "idle":
+    if tr.clip.kind == "idle" and not tr.clip.exact:
         med = float(np.median(r))
         if not (_near_stated_idle(man, med) or _hint_covers(tr.clip, med)):
             doubt.append(f"Tracked idle is {med:.0f} rpm but car.yaml says {eng.idle_rpm:.0f}. If this recording does idle "
@@ -288,8 +291,8 @@ def _near_stated_idle(man: Manifest, rpm: float) -> bool:
 
 
 def _hint_covers(clip: Clip, rpm: float) -> bool:
-    """The clip states its own RPM, both ends of a range too narrow to hold two readings, and `rpm` lies in it."""
-    return bool(clip.rpm_min and clip.rpm_max and clip.rpm_max < HINT_PINS * clip.rpm_min
+    """The clip states its own RPM: as exact, or with both ends of a range too narrow to hold two readings that `rpm` lies in."""
+    return clip.exact or bool(clip.rpm_min and clip.rpm_max and clip.rpm_max < HINT_PINS * clip.rpm_min
                 and clip.rpm_min * 2 ** -HINT_SLACK <= rpm <= clip.rpm_max * 2 ** HINT_SLACK)
 
 

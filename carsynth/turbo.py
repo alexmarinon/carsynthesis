@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import zipfile
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -51,7 +51,7 @@ def load(folder: Path) -> Turbo:
         raise ManifestError("turbo.yaml: two speeds in krpm round to the same thousand, which names their files")
     if not 0.5 <= t.loop_seconds <= 30 or int(t.blades) != t.blades or t.blades < 3 or int(t.seed) != t.seed or not t.whine + t.whistle + t.air > 0:
         raise ManifestError("turbo.yaml: loop_seconds 0.5 to 30, blades a whole number from 3, a whole seed, and some of whine, whistle or air")
-    return t
+    return replace(t, seed=int(t.seed))
 
 
 def _noise(n, rng, shape):
@@ -171,6 +171,10 @@ def build(folder: Path) -> Path:
     """Write out/loops, out/oneshots, out/turbo.json and the zip; returns the zip."""
     folder = Path(folder)
     t = load(folder)
+    made = [(k, *spool_loop(t, k, i)) for i, k in enumerate(t.krpm)]
+    silent = [k for k, y, _, _ in made if not np.std(y) > 0]
+    if silent:
+        raise ManifestError(f"turbo.yaml: nothing audible is left at {silent} thousand rpm, the whistle lies above hearing there; add some whine or air")
     out = folder / "out"
     for d in ("loops", "oneshots"):
         (out / d).mkdir(parents=True, exist_ok=True)
@@ -178,7 +182,6 @@ def build(folder: Path) -> Path:
             p.unlink()
     for old in out.glob("*.zip"):
         old.unlink()
-    made = [(k, *spool_loop(t, k, i)) for i, k in enumerate(t.krpm)]
     rms = min(PEAK / (np.abs(y).max() / np.std(y)) for _, y, _, _ in made)          # one level for all that no peak passes
     rows, loudest = [], max(np.std(y) for _, y, _, _ in made)
     for k, y, rpm, secs in made:
