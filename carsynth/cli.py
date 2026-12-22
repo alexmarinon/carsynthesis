@@ -1,4 +1,4 @@
-"""Command line: carsynth new | check | analyse | build | selftest."""
+"""Command line: carsynth new | check | analyse | build | simulate | turbo | selftest."""
 from __future__ import annotations
 
 import argparse
@@ -84,6 +84,18 @@ def cmd_build(a, loops_wanted: bool = True) -> int:
     return 0
 
 
+def cmd_simulate(a) -> int:
+    from . import virtual
+    print(f"wrote {virtual.simulate(Path(a.car_dir))} and the recordings it lists; now: carsynth build {a.car_dir} --zip")
+    return 0
+
+
+def cmd_turbo(a) -> int:
+    from . import turbo
+    print(f"zip: {turbo.build(Path(a.folder))}")
+    return 0
+
+
 def cmd_selftest(a) -> int:
     from . import selftest
     return selftest.run(Path(a.dir) if a.dir else None, keep=a.keep)
@@ -114,6 +126,12 @@ def main(argv=None) -> int:
         if wanted:
             p.add_argument("--zip", action="store_true", help="also write <slug>_loops.zip")
         p.set_defaults(fn=(lambda a, w=wanted: cmd_build(a, w)))
+    p = sub.add_parser("simulate", help="render the recordings of an engine described in virtual.yaml")
+    p.add_argument("car_dir")
+    p.set_defaults(fn=cmd_simulate)
+    p = sub.add_parser("turbo", help="render the spool loops, blow-off and flutter of a turbo.yaml")
+    p.add_argument("folder")
+    p.set_defaults(fn=cmd_turbo)
     p = sub.add_parser("selftest", help="end-to-end run on a simulated engine with known RPM")
     p.add_argument("--dir")
     p.add_argument("--keep", action="store_true")

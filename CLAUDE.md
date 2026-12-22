@@ -218,6 +218,15 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    into a public repository: commit `car.yaml` only, keep `raw/` out with a line in `.gitignore`, and tell
    the user that the recordings have to be uploaded again for a rebuild.
 
+## A car the user has no recordings of
+
+`carsynth simulate cars/<slug>` renders steady clips from `cars/<slug>/virtual.yaml` (see `carsynth/virtual.py` for the
+fields, `cars/subaru_sti` for an example) and writes the `car.yaml`; build as usual. Look the engine up: firing order and
+relative header lengths decide its character. Say plainly to the user that the set is simulated and that an A means
+technically sound, not true to the car; offer to replace or blend it (`layer`) once they have recordings. `raw/` is
+rendered, so it is not committed. Turbo sounds are not part of a car: `carsynth turbo turbos/<slug>` makes them
+from `turbo.yaml`.
+
 ## Rules
 
 - Change behaviour through `car.yaml`, not with one-off scripts. If the pipeline cannot do something the
@@ -243,6 +252,8 @@ do not process real recordings until it prints `SELFTEST PASSED`.
 | `carsynth/loops.py` | loop builder |
 | `carsynth/position.py` | microphone-position EQ transfer |
 | `carsynth/oneshots.py` | engine-start samples |
+| `carsynth/virtual.py` | recordings of a simulated engine (`carsynth simulate`) |
+| `carsynth/turbo.py` | turbo spool loops, blow-off, flutter (`carsynth turbo`) |
 | `carsynth/quality.py` | loop measurements and grades |
 | `carsynth/pipeline.py` | orchestration, levels, coverage, advice |
 | `carsynth/report.py`, `report_template.html` | QA report and interactive preview |

@@ -12,3 +12,5 @@ proto/scratch_*/
 cars/mustang_289/raw/
 cars/coyote_v8/raw/
 cars/mustang_mesh/raw/
+turbos/*/out/
+cars/subaru_sti/raw/

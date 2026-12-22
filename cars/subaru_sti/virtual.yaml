@@ -1,0 +1,17 @@
+# Subaru WRX STI, EJ257 2.5 l flat four, single-scroll turbo. Nobody recorded this car for the project: the sound is
+# simulated from the engine's layout. Bore, stroke and firing order are the engine's; pipe lengths are estimates.
+name: Subaru WRX STI
+slug: subaru_sti
+layout: boxer4
+idle_rpm: 800
+redline_rpm: 7000
+firing_order: [1, 3, 2, 4]
+# Unequal-length headers: the pipes of cylinders 2 and 4 cross under the engine to the turbo side. Two early, strong
+# pulses then two late, weak ones per cycle: that is the rumble.
+header_m: {1: 0.35, 3: 0.45, 2: 0.95, 4: 1.05}
+turbo: true
+exhaust_m: 3.4
+muffler: 0.45
+rasp: 0.6
+rpms: [1250, 1500, 1750, 2000, 2250, 2500, 2750, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 6500, 7000]
+positions: [exhaust, exterior]

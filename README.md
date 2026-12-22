@@ -180,6 +180,30 @@ cars/<slug>/out/
   material of the other throttle state, low tracking confidence, derived, or drawn from a recording
   whose RPM track was flagged and has not been marked `checked`).
 
+The start sample ends at idle; `level_vs_idle_db` in `loops.json` is its level there against the idle loop. Raise the sample by
+that much, or start the idle loop that much quieter, for a crossfade without a step.
+
+## A car without recordings
+
+`carsynth simulate cars/<slug>` renders the recordings of an engine described in `cars/<slug>/virtual.yaml` (firing order,
+header pipe lengths per cylinder, turbo, exhaust length, muffler, RPMs) and writes a `car.yaml` for them; `carsynth build`
+then makes loops from them like from any upload. `cars/subaru_sti/virtual.yaml` is an example: its unequal header pipes are
+what makes it rumble. A simulated car has exact RPM and a clean, even ladder, but it is a model, not the car: grades say
+that a loop is technically sound, not that it sounds like the real one. Recordings of the car always beat it. A new
+`simulate` overwrites `car.yaml`.
+
+## Turbo sounds for any car
+
+`carsynth turbo turbos/<slug>` renders `turbo.yaml` into loops at a ladder of shaft speeds, a blow-off and a flutter
+(compressor surge), all in `out/<slug>.zip`. They hold no engine sound and can be played over any car.
+
+- Drive them with a spool value of their own (0 to 1, `spool` of each loop in `turbo.json`): let it chase
+  throttle x revs with a lag of about 0.4 s up and 0.7 s down, crossfade the two loops around it and set the playback
+  speed to `spool / loop spool`.
+- All loops have the same level. The real one grows steeply: volume about `spool ** 2` (`natural_db`).
+- Throttle shut above about half spool: play `blow_off` (vented valve) or `flutter` (no valve).
+- A larger turbo: the same loops at a playback speed of 0.7 to 0.8 and a longer lag; a small one 1.2 to 1.3.
+
 ## How it works
 
 1. **RPM tracking** (`carsynth/rpm.py`). An engine repeats itself every two crank revolutions. The

@@ -1,0 +1,10 @@
+# A mid-size street turbo of the kind on a WRX STI. Belongs to no car: play it over any engine.
+# Shaft speeds and blade count are typical figures for the size, not measurements of one unit.
+name: Street single turbo
+slug: turbo
+max_krpm: 160
+krpm: [30, 45, 60, 80, 100, 120, 140, 160]
+blades: 6
+whine: 1.0
+whistle: 0.6
+air: 0.8

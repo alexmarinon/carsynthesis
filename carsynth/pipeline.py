@@ -97,6 +97,7 @@ class OneShot:
     audio: np.ndarray
     source: str
     file: str = ""
+    vs_idle_db: float | None = None     # settled end against the idle loop; below 0 where its peak kept it from matching
 
 
 def log(msg: str) -> None:
@@ -759,12 +760,13 @@ def extract_oneshots(man: Manifest, tracked: list, loops: list, sounding: list =
             continue
         audio = cut["audio"]
         idle = next((lp for lp in loops if lp.position == t.clip.position and lp.load == "any" and not lp.derived), None)
-        gain = limit / max(float(np.abs(audio).max()), 1e-9)
+        gain, vs_idle = limit / max(float(np.abs(audio).max()), 1e-9), None
         if idle is not None:
             idle_db = 10 * np.log10(np.mean(idle.audio ** 2) + 1e-18)
             gain = min(gain, 10 ** ((idle_db - cut["settled_rms_db"]) / 20.0))
+            vs_idle = float(cut["settled_rms_db"] + 20 * np.log10(gain) - idle_db)
         n = sum(1 for o in out if o.position == t.clip.position)
-        out.append(OneShot(t.clip.position, "start" if n == 0 else f"start{n + 1}", audio * gain, t.clip.label))
+        out.append(OneShot(t.clip.position, "start" if n == 0 else f"start{n + 1}", audio * gain, t.clip.label, vs_idle_db=vs_idle))
         log(f"  {t.clip.position:11s} start    {len(audio) / SR:.2f} s  from {t.clip.label}")
     return out
 
@@ -980,7 +982,8 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
         shots = extract_oneshots(man, tracked, loops, sounding)
         write_oneshots(man, shots, out_dir)
         index["oneshots"] = [{"file": "oneshots/" + o.file, "position": o.position, "name": o.name,
-                              "seconds": len(o.audio) / SR, "source": o.source} for o in shots]
+                              "seconds": len(o.audio) / SR, "source": o.source,
+                              "level_vs_idle_db": None if o.vs_idle_db is None else round(o.vs_idle_db, 2) + 0.0} for o in shots]
         (out_dir / "loops.json").write_text(json.dumps(index, indent=1))
         for preset in man.output.presets:
             made = export.run(preset, man, loops, out_dir, SR)
