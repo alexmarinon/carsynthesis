@@ -185,6 +185,20 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    gives way to it, for every position (4000 becomes 4010). The log and the report list requested RPMs and
    positions that were not built and recordings no loop draws on.
 
+   Recordings from different microphones, places or videos sound like different cars, and the ladder jumps in
+   tone and level where it changes from one to the next. Set `output.match_recordings: true` for them: it
+   learns an EQ and a level per recording where two recordings cover the same RPM with the engine doing the same
+   (held, pulling up or falling; an idle is only compared with idling). Clips count
+   as one recording when they come from one file. Where that is wrong, say so with `setup: <name>`: the same
+   name for files recorded alike (one phone, one place), different names for the parts of a video before and
+   after a cut. A cut shows as a break in the harmonic lines, or as the same thing (idle, closed throttle) at
+   another level and tone before and after it; a jump in level or treble through which the lines run on is only
+   the throttle opening. The log lists the RPMs each match rests on, and a note the groups of recordings that
+   nothing links: each group is matched within itself. Leave the option off for files from one session.
+
+   `level: smooth` (the default) fits one level curve through the loops, `equal` gives every loop the same
+   level for a player that sets the volume itself; `natural_db` in `loops.json` then holds the recorded curve.
+
 5. **Deliver** the zip in `cars/<slug>/out/` (named `<car.slug>_loops.zip` after the slug in `car.yaml`;
    it holds the loops, start samples, exports, `loops.json` and the report) and `report.html` to the user,
    and state plainly how many loops are A / B / C and which RPM ranges are missing.

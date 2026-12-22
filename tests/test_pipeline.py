@@ -422,3 +422,149 @@ def test_the_cache_of_a_part_whose_trim_was_edited_is_removed(tmp_path):
     (tmp_path / "car.yaml").write_text(CAR.format(clips=clips.replace("[0.5, 3.5]", "[1.0, 3.5]"), rest=""))
     pipeline.analyse(manifest.load(tmp_path))
     assert sorted(f.name.split(".")[0] for f in (tmp_path / "work").glob("*.npz")) == ["video_1_3p5s", "video_4_7p5s"]
+
+
+def recorded(man, i, y, rpm):
+    """Clip i of the car as a tracker would hand it over, with a constant true RPM."""
+    n = int(len(y) / pipeline.SR / HOP)
+    return pipeline.Tracked(man.clips[i], y, np.arange(n) * HOP, np.full(n, float(rpm)), np.ones(n), {})
+
+
+def two_setups(tmp_path, setups=("", ""), rpms=(3000.0, 3000.0)):
+    """The same engine recorded twice at a steady RPM, the second time duller, boomier and 10 dB quieter."""
+    from carsynth import position
+    from carsynth.testing import synth_engine as se
+
+    eq = np.array([60.0, 250.0, 1000.0, 8000.0]), np.array([-4.0, -10.0, -12.0, -18.0])
+    man = car(tmp_path, [("a", "exhaust", "hold"), ("b", "exhaust", "hold")])
+    for c, setup in zip(man.clips, setups):
+        c.setup = setup
+    y = [se.render_steady("i4", r, 0.5, "exhaust", dur=4.0).audio.astype(float) for r in rpms]
+    return man, [recorded(man, 0, y[0], rpms[0]), recorded(man, 1, position.apply_curve(y[1], pipeline.SR, *eq), rpms[1])]
+
+
+def tone_gap(tracked):
+    from carsynth import position
+
+    fc, a = position.band_spectrum_db(tracked[0].y, pipeline.SR)
+    _, b = position.band_spectrum_db(tracked[1].y, pipeline.SR)
+    return float(np.abs(a - b)[(fc > 60) & (fc < 8000)].mean())
+
+
+def test_recordings_that_cover_the_same_rpm_are_brought_to_one_tone_and_level(tmp_path):
+    man, clips = two_setups(tmp_path)
+    before = [t.y.copy() for t in clips]
+    out, notes = pipeline.match_recordings(man, "exhaust", clips)
+    assert tone_gap(clips) > 8.0 and tone_gap(out) < 1.0 and notes == []
+    assert all(np.array_equal(t.y, y) for t, y in zip(clips, before)) and [len(t.y) for t in out] == [len(y) for y in before]
+
+
+def test_recordings_no_rpm_links_are_left_alone_and_said_so(tmp_path):
+    man, clips = two_setups(tmp_path, rpms=(2000.0, 5000.0))
+    out, notes = pipeline.match_recordings(man, "exhaust", clips)
+    assert all(a.y is b.y for a, b in zip(out, clips)) and len(notes) == 1 and "changed nothing" in notes[0]
+
+
+def test_a_setup_name_joins_files_and_splits_the_parts_of_one(tmp_path):
+    man, clips = two_setups(tmp_path, setups=("phone", "phone"))
+    out, notes = pipeline.match_recordings(man, "exhaust", clips)
+    assert all(a.y is b.y for a, b in zip(out, clips)) and notes == []                  # recorded alike: nothing to match
+    for c in man.clips:
+        c.file = "raw/a.mp3"
+    man.clips[1].setup = "after the cut"
+    man.clips[0].setup = ""
+    assert tone_gap(pipeline.match_recordings(man, "exhaust", clips)[0]) < 1.0
+
+
+def test_idles_of_different_recordings_are_levelled_with_the_ladder_and_a_lone_idle_keeps_its_level(tmp_path):
+    man = car(tmp_path, [("idle", "exhaust", "idle")])
+    tone = np.sin(2 * np.pi * 100 * np.arange(pipeline.SR) / pipeline.SR)
+
+    def levels(idles):
+        ladder = [pipeline.Loop("exhaust", "any", r, tone * 10 ** (db / 20), 8, 1.0, 0.0, [], files=f) for r, db, f in idles]
+        ladder += [pipeline.Loop("exhaust", "on", r, tone * 10 ** (-20 / 20), 8, 1.0, 0.0, [], files=("revs",)) for r in (1500.0, 2000.0, 3000.0, 4000.0, 5000.0)]
+        pipeline.apply_levels(man, ladder)
+        db = [10 * np.log10(np.mean(lp.audio ** 2)) for lp in ladder]
+        return [round(float(x - db[-1]), 1) for x in db[:len(idles)]], [lp.natural_db for lp in ladder]
+
+    lone, natural = levels([(850.0, -34.0, ("a",))])
+    assert abs(lone[0] + 14.0) < 1.0 and np.allclose(natural, [-14.0] + [0.0] * 5)
+    same, _ = levels([(700.0, -20.0, ("a",)), (980.0, -30.0, ("a",))])
+    assert same[1] - same[0] == -10.0                                                    # one recording: a real difference
+    other, _ = levels([(700.0, -20.0, ("a",)), (980.0, -30.0, ("b",))])
+    assert abs(other[1] - other[0]) < 3.0
+    man.output.loads = ("off", "on")                                                     # no off loops were built
+    other, _ = levels([(700.0, -20.0, ("a",)), (980.0, -30.0, ("b",))])
+    assert abs(other[1] - other[0]) < 3.0
+
+
+def test_an_idle_is_not_matched_to_a_pull_through_idle_rpm(tmp_path):
+    from carsynth.testing import synth_engine as se
+
+    man = car(tmp_path, [("idle", "exhaust", "idle"), ("sweep", "exhaust", "sweep")])       # one microphone, two files
+    clips = []
+    for i, kind in enumerate(("idle", "sweep")):
+        r = se.render_case("i4", kind, "exhaust", seed=3)
+        rpm = r.rpm[::pipeline.SR // 100].astype(float).copy()
+        rpm[r.state[::pipeline.SR // 100] != 2] = np.nan
+        clips.append(pipeline.Tracked(man.clips[i], r.audio.astype(float), np.arange(len(rpm)) * HOP, rpm, np.where(np.isfinite(rpm), 1.0, 0.0), {}))
+    out, _ = pipeline.match_recordings(man, "exhaust", clips)
+    change = [10 * np.log10(np.mean(o.y ** 2) / np.mean(c.y ** 2)) for o, c in zip(out, clips)]
+    assert abs(change[0] - change[1]) < 4.0
+
+
+def test_a_recording_without_treble_does_not_dull_the_others(tmp_path):
+    from scipy import signal
+
+    from carsynth import position
+
+    man, clips = two_setups(tmp_path)
+    clips[1].y = signal.sosfiltfilt(signal.butter(12, 5000, fs=pipeline.SR, output="sos"), clips[0].y)
+    out, _ = pipeline.match_recordings(man, "exhaust", clips)
+    fc, a = position.band_spectrum_db(clips[0].y, pipeline.SR)
+    _, b = position.band_spectrum_db(out[0].y, pipeline.SR)
+    assert np.abs((b - a)[(fc > 60) & (fc < 3000)]).max() < 0.5
+    assert np.abs((b - a)[(fc > 60) & (fc < 16000)]).max() < 7.0          # bands the dull one does not hold are no reason to cut 12 dB
+
+
+def test_same_named_files_in_different_folders_are_two_recordings(tmp_path):
+    man, clips = two_setups(tmp_path)
+    man.clips[0].file, man.clips[1].file = "raw/kerb/video.mp3", "raw/garage/video.mp3"
+    assert tone_gap(pipeline.match_recordings(man, "exhaust", clips)[0]) < 1.0
+
+
+def test_build_uses_the_matched_recordings_when_asked_and_lists_the_natural_level(tmp_path):
+    import soundfile as sf
+
+    from carsynth import position
+
+    man, clips = two_setups(tmp_path)
+    for t, name in zip(clips, "ab"):
+        sf.write(tmp_path / "raw" / f"{name}.wav", 0.5 * t.y / np.abs(clips[0].y).max(), pipeline.SR, subtype="FLOAT")
+    lines = "\n".join(f"  - {{file: raw/{n}.wav, position: exhaust, kind: hold, rpm_hint: {{min: 2600, max: 3400}}, use: {u}}}" for n, u in (("a", "true"), ("b", "USE")))
+
+    def loop(use, match):
+        rest = f"output: {{rpms: [3000], loads: [on], level: natural, match_recordings: {match}}}"
+        (tmp_path / "car.yaml").write_text(CAR.format(clips=lines.replace("USE", use), rest=rest))
+        res = pipeline.build(manifest.load(tmp_path), use_cache=False)
+        fc, db = position.band_spectrum_db(res["loops"][0].audio, pipeline.SR)
+        k = (fc > 60) & (fc < 8000)
+        return db[k] - db[k].mean()
+
+    first = loop("false", "false")
+    moved = np.abs(loop("true", "true") - first).max()
+    assert moved > 1.5                                                     # half way towards the duller recording
+    assert json.loads((tmp_path / "out" / "loops.json").read_text())["loops"][0]["natural_db"] == 0.0
+
+
+def test_where_a_start_sample_is_cut_does_not_depend_on_the_eq():
+    from carsynth import oneshots, position
+    from carsynth.testing import synth_engine as se
+
+    r = se.render_case("i4", "cold_start", "exhaust", seed=1)
+    rpm = r.rpm[::pipeline.SR // 100].astype(float).copy()
+    rpm[r.state[::pipeline.SR // 100] != 2] = np.nan
+    y, t = r.audio.astype(float), np.arange(len(rpm)) * HOP
+    dull = position.apply_curve(y, pipeline.SR, np.array([50.0, 8000.0]), np.array([10.0, -20.0]))
+    a, b = oneshots.extract_start(y, pipeline.SR, t, rpm), oneshots.extract_start(y, pipeline.SR, t, rpm, dull)
+    assert (a["onset_s"], a["end_s"], len(a["audio"])) == (b["onset_s"], b["end_s"], len(b["audio"])) and not np.allclose(a["audio"], b["audio"])

@@ -4,10 +4,12 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
+
+from scipy import ndimage
 
 from . import __version__, audio_io, export, oneshots, quality, report
 from . import loops as loop_builder
@@ -17,6 +19,10 @@ from .manifest import Clip, Manifest, fast_idle_word
 
 SR = audio_io.SR
 REACH = 0.06
+MATCH_POINTS = 4              # RPMs at which two recordings are compared, the ones both cover best, two steps apart
+MOTION_WORD = {"steady": "held", "on": "rising", "off": "falling"}
+STEADY_SPAN_S = 0.5           # for that comparison the engine is held where its RPM moves by less than
+STEADY_LOG = 0.04             # this much in ln(rpm) over this time
 MIN_CONF = 0.3
 MIN_COVERAGE_S = 0.12
 PHASE_HARMONICS = 48
@@ -77,6 +83,8 @@ class Loop:
     unchecked: list = field(default_factory=list)
     other_direction: float | None = None
     distinct_cycles: int | None = None
+    files: tuple = ()
+    natural_db: float = 0.0         # level as recorded, against the loudest loop of the position
 
 
 @dataclass
@@ -385,6 +393,105 @@ def _clear_of(targets: list, idles: list) -> list:
     return [r for r in targets if all(abs(r / own - 1.0) > REACH for own in idles)]
 
 
+def _motion(t: Tracked) -> dict:
+    """Frames of a clip by what the engine is doing: held at an RPM, pulling up or falling. An idle and a pull through
+    idle RPM are both `on` material for a loop, but they do not sound alike."""
+    rpm = builder_rpm(t)
+    ok = np.isfinite(rpm)
+    if t.clip.kind in ("idle", "hold"):
+        return {"steady": ok, "on": np.zeros(len(ok), bool), "off": np.zeros(len(ok), bool)}
+    span = max(1, int(round(STEADY_SPAN_S / t.hop)))
+    lr = np.interp(np.arange(len(rpm)), np.flatnonzero(ok), np.log(rpm[ok])) if ok.any() else np.zeros(len(rpm))
+    lr = ndimage.median_filter(lr, 2 * (span // 5) + 1, mode="nearest")
+    at = np.arange(len(rpm))
+    moved = lr[np.minimum(at + span // 2, len(rpm) - 1)] - lr[np.maximum(at - span // 2, 0)]
+    steady = np.abs(moved) < STEADY_LOG
+    return {"steady": ok & steady, "on": ok & ~steady & (moved > 0), "off": ok & ~steady & (moved < 0)}
+
+
+def match_recordings(man: Manifest, pos: str, tracked: list) -> tuple:
+    """(the clips of a position with the tone and level of their recordings brought together, notes).
+
+    Every two recordings are compared at up to MATCH_POINTS RPMs that both cover with the engine doing the same (held,
+    pulling up, falling), by a loop built from each alone; idles that nothing else links are compared halfway between
+    them when both can be pitched there."""
+    mine = [t for t in tracked if t.clip.position == pos]
+    setups = {}
+    for t in mine:
+        setups.setdefault(t.clip.recorded_as, []).append(t)
+    if len(setups) < 2:
+        return mine, []
+    short = {n: n if any(t.clip.setup for t in ts) else Path(n).name for n, ts in setups.items()}
+    hints = man.engine.hints()
+    hints.update({"position": pos, "cycle_revs": man.engine.cycle_revs})
+    cfg = {"min_s": man.output.min_s, "max_s": man.output.max_s}
+    doing = {id(t): _motion(t) for t in mine}
+
+    def loop(name, target, motion):
+        clips = [{"y": t.y, "sr": SR, "times": t.times, "rpm": np.where(doing[id(t)][motion], t.rpm, np.nan),
+                  "kind": "hold" if motion == "steady" else t.clip.kind, "id": t.clip.id} for t in setups[name]]
+        res = loop_builder.build_loop(clips, target, "any", hints, cfg)
+        return None if res is None else np.asarray(res["audio"], np.float64)
+
+    def seconds(name, target, motion):
+        return sum(float((doing[id(t)][motion] & (np.abs(np.nan_to_num(t.rpm) / target - 1.0) < REACH)).sum()) * t.hop for t in setups[name])
+
+    seen, linked, built, where = [], set(), {}, {}
+
+    def compare(a, b, target, motion):
+        for n in (a, b):
+            if (n, target, motion) not in built:
+                built[n, target, motion] = loop(n, target, motion)
+        got = {n: built[n, target, motion] for n in (a, b) if built[n, target, motion] is not None}
+        if len(got) == 2:
+            seen.append(got)
+            linked.add((a, b))
+            where.setdefault((a, b), []).append(f"{target:,.0f} {MOTION_WORD[motion]}")
+
+    heard = [builder_rpm(t) for t in mine if np.isfinite(builder_rpm(t)).any()]
+    lows, tops = ([float(np.nanpercentile(r, q)) for r in heard] for q in (0.5, 99.5))
+    grid = np.geomspace(min(lows), max(tops), 2 + int(np.log(max(tops) / min(lows)) / REACH)) if heard else []
+    cover = {(n, m): np.array([seconds(n, r, m) for r in grid]) for n in setups for m in ("steady", "on", "off")}
+    names = sorted(setups)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            ranked = sorted(((v, m, k) for m in ("steady", "on", "off") for k, v in enumerate(np.minimum(cover[a, m], cover[b, m]))
+                             if v >= MIN_COVERAGE_S), reverse=True)
+            taken = []
+            for _, m, k in ranked:
+                if len(taken) < MATCH_POINTS and all(abs(k - j) > 1 for j in taken):
+                    taken.append(k)
+                    compare(a, b, float(grid[k]), m)
+    sits = [(n, float(np.nanmedian(t.rpm))) for n in setups for t in setups[n] if t.clip.kind == "idle" and np.isfinite(t.rpm).any()]
+    for a, ra in sits:
+        for b, rb in sits:
+            if a < b and (a, b) not in linked and abs(np.log(rb / ra)) < loop_builder.GRAIN_REACH:
+                compare(a, b, float(np.sqrt(ra * rb)), "steady")
+    name = pos.replace("_", " ")
+    alike = "no two recordings cover the same RPM with the engine doing the same (held, pulling up, falling)"
+    if not seen:
+        return mine, [f"{name}: match_recordings changed nothing; {alike}."]
+    freqs, gains, groups = position_eq.matching_curves(seen, SR)
+    notes = []
+    alone = sorted(set(setups) - set(gains))
+    if alone or len(groups) > 1:
+        apart = [" + ".join(short[n] for n in g) for g in groups] + [short[n] for n in alone]
+        notes.append(f"{name}: match_recordings could not bring all recordings together: between these groups {alike}: "
+                     f"{'; '.join(apart)}.")
+    for (a, b), at in where.items():
+        log(f"  {pos}: {short[a]} and {short[b]} compared at {', '.join(at)} rpm")
+    for n, g in gains.items():
+        log(f"  {pos}: {short[n]} matched, {np.median(g):+.1f} dB overall, {np.min(g - np.median(g)):+.1f} to "
+            f"{np.max(g - np.median(g)):+.1f} dB across the spectrum")
+    out = []
+    for t in mine:
+        g = gains.get(t.clip.recorded_as)
+        pad = np.zeros(SR // 5)
+        y = t.y if g is None else position_eq.apply_curve(np.concatenate([t.y, pad]), SR, freqs, g)[:len(t.y)]
+        out.append(replace(t, y=y))
+    return out, notes
+
+
 def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets: list) -> tuple:
     """(loops, notes on what could not be built)."""
     mine = [t for t in tracked if t.clip.position == pos]
@@ -426,7 +533,8 @@ def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets:
                         cover, meta.get("max_shift"), meta.get("sources", []),
                         float(np.mean(confs)) if confs else None, used_seconds=meta.get("source_seconds"),
                         unchecked=[flagged[i] for i in meta.get("sources", []) if i in flagged],
-                        other_direction=meta.get("other_direction"), distinct_cycles=meta.get("distinct_cycles")))
+                        other_direction=meta.get("other_direction"), distinct_cycles=meta.get("distinct_cycles"),
+                        files=tuple(sorted({t.clip.recorded_as for t in mine if t.clip.id in meta.get("sources", [])}))))
         log(f"  {pos:11s} {load:3s} {target:6.0f} rpm  {len(res['audio']) / SR:.2f} s  from {cover:.2f} s within "
             f"{100 * REACH:.0f} %, {meta.get('planner', '?')}")
     if any(t.clip.kind == "idle" for t in mine) and not any(lp.load == "any" for lp in out):
@@ -474,7 +582,7 @@ def derive_positions(man: Manifest, loops: list) -> tuple:
             made.append(Loop(d.position, lp.load, lp.rpm, audio, lp.n_cycles, lp.source_seconds, lp.max_shift,
                              lp.sources, lp.mean_conf, derived=True, used_seconds=lp.used_seconds,
                              unchecked=list(lp.unchecked), other_direction=lp.other_direction,
-                             distinct_cycles=lp.distinct_cycles))
+                             distinct_cycles=lp.distinct_cycles, files=lp.files))
             log(f"  {d.position:11s} {lp.load:3s} {lp.rpm:6.0f} rpm  derived from {d.source}")
     return made, notes
 
@@ -498,17 +606,23 @@ def apply_levels(man: Manifest, loops: list) -> None:
     for pos in {lp.position for lp in loops}:
         mine = [lp for lp in loops if lp.position == pos]
         nat = np.array([10 * np.log10(np.mean(lp.audio ** 2) + 1e-18) for lp in mine])
+        for lp, db in zip(mine, nat):
+            lp.natural_db = float(db - nat.max())
         tgt = nat.copy()
         if mode == "equal":
             tgt[:] = np.median(nat)
         elif mode == "smooth":
-            for load in ("on", "off"):
+            # one idle keeps its level against the revs; idles from different recordings have no common level
+            from_files = [set(lp.files) for lp in mine if lp.load == "any"]
+            mixed = len(from_files) > 1 and not set.intersection(*from_files)
+            states = [ld for ld in ("on", "off") if any(lp.load == ld for lp in mine)]
+            fitted = [ld for ld in states if sum(lp.load in (ld, "any") for lp in mine) >= 3]
+            for load in fitted:
                 idx = [i for i, lp in enumerate(mine) if lp.load in (load, "any")]
-                if len(idx) >= 3:
-                    fit = _fit_levels(np.array([mine[i].rpm for i in idx]), nat[idx])
-                    for j, i in enumerate(idx):
-                        if mine[i].load == load:
-                            tgt[i] = fit[j]
+                fit = _fit_levels(np.array([mine[i].rpm for i in idx]), nat[idx])
+                for j, i in enumerate(idx):
+                    if mine[i].load == load or (mixed and load == fitted[0]):
+                        tgt[i] = fit[j]
         gains = 10 ** ((tgt - nat) / 20.0)
         peak = max(float(np.abs(lp.audio).max()) * g for lp, g in zip(mine, gains))
         common = 10 ** (man.output.peak_dbfs / 20.0) / max(peak, 1e-9)
@@ -561,14 +675,16 @@ def align_phases(loops: list) -> None:
                 last["on"] = last["off"] = last["any"]
 
 
-def extract_oneshots(man: Manifest, tracked: list, loops: list) -> list:
-    """Engine-start samples, level-matched to the idle loop of the same position when there is one."""
+def extract_oneshots(man: Manifest, tracked: list, loops: list, sounding: list = ()) -> list:
+    """Engine-start samples, level-matched to the idle loop of the same position when there is one. `sounding` holds
+    the clips with the tone the loops were built from, when it differs from the recordings'."""
+    sound = {t.clip.id: t.y for t in sounding}
     out = []
     limit = 10 ** (man.output.peak_dbfs / 20.0)
     for t in tracked:
         if t.clip.kind != "cold_start":
             continue
-        cut = oneshots.extract_start(t.y, SR, t.times, t.rpm)
+        cut = oneshots.extract_start(t.y, SR, t.times, t.rpm, sound.get(t.clip.id))
         if cut is None:
             log(f"  {t.clip.label}: no engine start found")
             continue
@@ -626,7 +742,7 @@ def write_loops(man: Manifest, loops: list, out_dir: Path) -> dict:
         "sample_rate": man.output.sample_rate,
         "loops": [{"file": "loops/" + lp.file, "position": lp.position, "load": lp.load, "rpm": lp.rpm,
                    "n_cycles": lp.n_cycles, "seconds": len(lp.audio) / SR, "grade": lp.grade, "reasons": lp.reasons,
-                   "gain_db": round(lp.gain_db, 2), "derived": lp.derived, "sources": lp.sources,
+                   "gain_db": round(lp.gain_db, 2), "natural_db": round(lp.natural_db, 2), "derived": lp.derived, "sources": lp.sources,
                    "source_seconds": lp.source_seconds, "used_seconds": lp.used_seconds, "max_shift": lp.max_shift,
                    "other_direction": lp.other_direction, "distinct_cycles": lp.distinct_cycles,
                    "metrics": {k: round(float(v), 4) for k, v in lp.metrics.items()}} for lp in loops],
@@ -764,9 +880,16 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
     if loops_wanted:
         positions = man.positions() if man.output.positions == "auto" else [p for p in man.output.positions]
         log(f"building loops: idle {idle:.0f} rpm, targets {', '.join(f'{r:.0f}' for r in targets)}")
+        sounding = list(tracked)
         for pos in positions:
             if any(t.clip.position == pos for t in tracked):
-                made, missed = build_position(man, pos, tracked, idle, targets)
+                if man.output.match_recordings:
+                    matched, said = match_recordings(man, pos, tracked)
+                    sounding = [t for t in sounding if t.clip.position != pos] + matched
+                    notes += said
+                    for n in said:
+                        log(f"  WARNING {n}")
+                made, missed = build_position(man, pos, sounding, idle, targets)
                 loops += made
                 notes += missed
             elif not any(d.position == pos for d in man.derive):
@@ -784,7 +907,7 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
             apply_levels(man, loops)
             grade_loops(man, loops)
             index = write_loops(man, loops, out_dir)
-        shots = extract_oneshots(man, tracked, loops)
+        shots = extract_oneshots(man, tracked, loops, sounding)
         write_oneshots(man, shots, out_dir)
         index["oneshots"] = [{"file": "oneshots/" + o.file, "position": o.position, "name": o.name,
                               "seconds": len(o.audio) / SR, "source": o.source} for o in shots]

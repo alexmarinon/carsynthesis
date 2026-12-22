@@ -284,3 +284,20 @@ def test_guide_is_read_and_needs_anchors(tmp_path):
     (tmp_path / "car.yaml").write_text(GOOD.replace(", anchors: [[1.5, 3000]]", ", guide: true"))
     with pytest.raises(manifest.ManifestError, match="guide: true needs anchors"):
         manifest.load(tmp_path)
+
+
+def test_setup_and_match_recordings_are_read(tmp_path):
+    man = manifest.load(write_car(tmp_path, GOOD.replace("kind: rev,", "kind: rev, setup: phone at the kerb,") + "output: {match_recordings: true}\n"))
+    assert man.output.match_recordings is True and man.clips[0].recorded_as == "phone at the kerb"
+    (tmp_path / "car.yaml").write_text(GOOD)
+    man = manifest.load(tmp_path)
+    assert man.output.match_recordings is False and man.clips[0].recorded_as == "raw/a.mp3"
+    (tmp_path / "car.yaml").write_text(GOOD.replace("kind: rev,", "kind: rev, setup: 0,"))
+    assert manifest.load(tmp_path).clips[0].recorded_as == "0"
+    for bad in ("no", "[a, b]", "''"):
+        (tmp_path / "car.yaml").write_text(GOOD.replace("kind: rev,", f"kind: rev, setup: {bad},"))
+        with pytest.raises(manifest.ManifestError, match="setup is a name"):
+            manifest.load(tmp_path)
+    (tmp_path / "car.yaml").write_text(GOOD + "output: {match_recordings: raw/a.mp3}\n")
+    with pytest.raises(manifest.ManifestError, match="match_recordings must be true or false"):
+        manifest.load(tmp_path)

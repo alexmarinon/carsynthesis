@@ -17,8 +17,9 @@ def _frame_db(y: np.ndarray, sr: int, hop: int) -> np.ndarray:
     return 10 * np.log10(e + 1e-14)
 
 
-def extract_start(y: np.ndarray, sr: int, times: np.ndarray, rpm: np.ndarray) -> dict | None:
+def extract_start(y: np.ndarray, sr: int, times: np.ndarray, rpm: np.ndarray, sound: np.ndarray | None = None) -> dict | None:
     """Cut from just before the first sound to the point where the idle has settled, with a fade-out tail.
+    `sound` is what is cut (the recording after an EQ); where to cut is read from `y`, the recording itself.
 
     Returns {"audio", "onset_s", "fire_s", "end_s", "settled_rms_db"} or None when no start-up is found.
     """
@@ -54,6 +55,7 @@ def extract_start(y: np.ndarray, sr: int, times: np.ndarray, rpm: np.ndarray) ->
     a, b = int(onset_s * sr), int(end_s * sr)
     if b - a < sr // 2:
         return None
+    y = y if sound is None else sound
     audio = y[a:b].astype(np.float64).copy()
     nf = min(int(FADE_S * sr), len(audio) // 2)
     audio[-nf:] *= np.cos(np.linspace(0, np.pi / 2, nf)) ** 2

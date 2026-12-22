@@ -81,3 +81,14 @@ def test_a_spectrogram_of_a_very_short_clip_does_not_fail():
     from carsynth import report
 
     assert report.spectrogram_png_b64(np.zeros(2400), SR, 400.0)
+
+
+def test_a_harmonic_on_a_band_edge_does_not_jump_between_bands():
+    from carsynth import position
+
+    sr = 48000
+    t = np.arange(sr) / sr
+    fc, a = position.band_spectrum_db(sum(np.sin(2 * np.pi * f * 0.9995 * t) for f in (100, 200, 400)), sr)
+    _, b = position.band_spectrum_db(sum(np.sin(2 * np.pi * f * 1.0005 * t) for f in (100, 200, 400)), sr)
+    near = (fc > 80) & (fc < 500) & (a > a.max() - 20)
+    assert near.sum() >= 5 and np.abs(a - b)[near].max() < 0.5

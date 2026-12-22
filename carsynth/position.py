@@ -7,6 +7,9 @@ from __future__ import annotations
 import numpy as np
 
 MAX_GAIN_DB = 30.0
+MATCH_LIMIT_DB = 12.0         # matching recordings to each other: a band moves by at most this much against the whole
+MATCH_EMPTY_DB = 60.0         # and says nothing where one of them holds this much less than in its strongest band,
+                              # or where they are further apart than the limit could bring together
 BAND_FRACTION = 3.0
 
 PRESETS = {
@@ -22,20 +25,22 @@ PRESETS = {
 
 
 def band_spectrum_db(loop: np.ndarray, sr: int, fmin: float = 25.0) -> tuple:
-    """Power per fractional-octave band of a periodic loop: (centre_hz, level_db)."""
+    """Power per fractional-octave band of a periodic loop: (centre_hz, level_db). A line between two band centres
+    counts towards both by its distance: at round RPMs harmonics fall on the edges hard bands would have, and
+    rounding would tip them from one band into the next."""
     spec = np.abs(np.fft.rfft(loop)) ** 2 / len(loop) ** 2
     f = np.fft.rfftfreq(len(loop), 1.0 / sr)
     n_bands = int(np.floor(np.log2(0.45 * sr / fmin) * BAND_FRACTION))
-    edges = fmin * 2.0 ** (np.arange(n_bands + 1) / BAND_FRACTION)
-    centres = np.sqrt(edges[:-1] * edges[1:])
-    level = np.full(n_bands, np.nan)
-    for i, (lo, hi) in enumerate(zip(edges[:-1], edges[1:])):
-        m = (f >= lo) & (f < hi)
-        if m.any():
-            level[i] = spec[m].sum()
-    ok = np.isfinite(level) & (level > 0)
-    db = np.interp(np.log(centres), np.log(centres[ok]), 10 * np.log10(level[ok]))
-    return centres, db
+    centres = fmin * 2.0 ** ((np.arange(n_bands) + 0.5) / BAND_FRACTION)
+    inside = (f >= fmin) & (f < fmin * 2.0 ** (n_bands / BAND_FRACTION))
+    at = np.clip(np.log2(f[inside] / centres[0]) * BAND_FRACTION, 0.0, n_bands - 1.0)
+    low = np.minimum(at.astype(int), n_bands - 2)
+    share = at - low
+    level = (np.bincount(low, spec[inside] * (1.0 - share), n_bands) + np.bincount(low + 1, spec[inside] * share, n_bands))
+    ok = level > 0
+    if not ok.any():
+        return centres, np.full(n_bands, -200.0)
+    return centres, np.interp(np.log(centres), np.log(centres[ok]), 10 * np.log10(level[ok]))
 
 
 def transfer_curve(pairs: list, sr: int) -> tuple:
@@ -54,6 +59,44 @@ def transfer_curve(pairs: list, sr: int) -> tuple:
         g[weak] = np.interp(np.log(fc[weak]), np.log(fc[~weak]), g[~weak])
     g = np.convolve(np.pad(g, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid")
     return fc, np.clip(g, -MAX_GAIN_DB, MAX_GAIN_DB)
+
+
+def matching_curves(observations: list, sr: int) -> tuple:
+    """EQ curves that bring recordings of one microphone position to a common tone and level.
+
+    observations: [{recording: loop, ...}, ...], each holding loops of two or more recordings at one RPM with the engine
+    doing the same, so that what differs is microphone, room and recording level. Bands one of them does not hold (a
+    low-passed mp3, a phone without low end) take the difference of the nearest band all of them hold. Returns
+    (centre_hz, {recording: gain_db}, [groups of recordings linked by observations]). In every group the curves
+    average to zero in each band, so the common tone is the mean of its recordings and none is the reference."""
+    names = sorted({k for o in observations for k in o})
+    rows, rhs, fc = [], [], None
+    for o in observations:
+        bands = {}
+        for k, loop in o.items():
+            fc, bands[k] = band_spectrum_db(np.asarray(loop, np.float64), sr)
+        held = np.all([b > b.max() - MATCH_EMPTY_DB for b in bands.values()], axis=0)
+        level = {k: b - np.median(b[held]) if held.any() else b for k, b in bands.items()}
+        held &= np.ptp(list(level.values()), axis=0) <= 2 * MATCH_LIMIT_DB        # more than the limit can bridge
+        if not held.any():
+            continue
+        mean = np.mean(list(bands.values()), axis=0)
+        for k in bands:
+            rows.append([(1.0 if n == k else 0.0) - (1.0 / len(bands) if n in bands else 0.0) for n in names])
+            rhs.append(np.interp(np.log(fc), np.log(fc[held]), (mean - bands[k])[held]))
+    if not rows:
+        raise ValueError("no RPM at which two recordings can be compared")
+    gains = np.linalg.lstsq(np.array(rows), np.array(rhs), rcond=1e-9)[0]
+    group = {n: {n} for n in names}
+    for o in observations:
+        joined = set().union(*(group[k] for k in o))
+        for k in joined:
+            group[k] = joined
+    out = {}
+    for n, g in zip(names, gains):
+        g = np.median(g) + np.clip(g - np.median(g), -MATCH_LIMIT_DB, MATCH_LIMIT_DB)
+        out[n] = np.convolve(np.pad(g, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid")
+    return fc, out, sorted({tuple(sorted(g)) for g in group.values()})
 
 
 def preset_curve(source: str, target: str) -> tuple:

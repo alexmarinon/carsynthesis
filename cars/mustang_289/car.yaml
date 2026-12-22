@@ -125,7 +125,7 @@ clips:
               [27, 1560], [27.1, 1495], [27.2, 1410], [27.3, 1335], [27.4, 1260], [27.5, 1215], [27.6, 1165],
               [27.7, 1120], [27.8, 1065]]
     guide: true
-    notes: "0:20-0:25 revs from rear, with the rise from idle before them and the fall to idle after. Guide: the firing line followed without a break from the idle at 14 s (54 Hz) to 172 Hz at 17 s, 290 Hz at 21 s and 360-410 Hz in the revs; an independent analysis gives the same curve."
+    notes: "0:20-0:25 revs from rear, with the rise from idle before them and the fall to idle after. Guide: the firing line followed without a break from the idle at 14 s (54 Hz) to 172 Hz at 17 s, 290 Hz at 21 s and 360-410 Hz in the revs; an independent analysis gives the same curve. The jump in level at 21.6 s is the throttle opening, not a cut: the harmonics run through it, and the idle after the revs is as loud as the one before them (-39 and -36 dBFS)."
   - file: raw/Ford_Mustang_1965_V8_sound.mp3
     position: exhaust
     kind: idle
@@ -136,10 +136,11 @@ clips:
     notes: "not described by the user: the idle the revs come down to, about 985 rpm (harmonics 8.2 Hz apart)"
 
 output:
-  rpms: [750, 1250, 1500, 1750, 2000, 2250, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000]
+  rpms: [750, 1150, 1500, 1750, 2000, 2250, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000]
   loads: ["on", "off"]
   loop_seconds: [2.0, 4.0]
   sample_rate: 48000
   bit_depth: 24
   format: wav
-  level: smooth
+  level: equal
+  match_recordings: true

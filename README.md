@@ -95,6 +95,7 @@ clips:
     trim: [2.0, 21.5]                     # seconds of the file to keep
     anchors: [[4.2, 3000]]                # known RPM at a known time of the file
     # guide: true                         # the anchors are the RPM curve itself; the tracker only refines it
+    # setup: phone at the kerb            # clips recorded alike; by default those of one file (match_recordings)
     checked: true                         # the RPM overlay of this clip was compared with its spectrogram
   - file: raw/walkaround_video.mp3        # one recording, several parts: list it once per part,
     position: exhaust                     # each with its own trim; parts may not overlap
@@ -123,6 +124,7 @@ output:
   bit_depth: 24
   format: wav           # wav | flac
   level: smooth         # smooth | natural | equal
+  match_recordings: true  # optional: bring recordings made with different microphones to one tone and level
   export: [beamng]      # optional: beamng | sfz | source
 
 derive:
@@ -156,6 +158,13 @@ cars/<slug>/out/
   of the two is short near an RPM the builder fills in from the other and says how much.
 - With `rpms: auto`, loops sit on the `step` grid and at every RPM a `hold` recording sits at; a grid
   RPM within 6 % of a held one gives way to it (4000 becomes 4010), for every position.
+- `natural_db` in `loops.json` is the level each loop was recorded at, against the loudest one of its position:
+  a volume curve for loops built with `level: equal`. It means something only where the recordings share a
+  level (one recording session, or `match_recordings`).
+- With `match_recordings: true` the recordings of a position are compared where two of them cover the same RPM
+  with the engine doing the same (held, pulling up, falling), and each gets an EQ (at most 12 dB per band either way, plus a level) that brings it to their common tone.
+  They meet in the middle, so a much duller or thinner recording also dulls or thins the others: set `use: false`
+  on it when better ones cover its RPMs.
 - Grades: **A** ship, **B** listen first, **C** do not ship. Each grade lists its reasons (seam, pitch,
   too little recording near that RPM, source pitched too far, too few different engine cycles, mostly
   material of the other throttle state, low tracking confidence, derived, or drawn from a recording

@@ -101,12 +101,17 @@ class Clip:
     use: bool = True
     checked: bool = False
     guide: bool = False         # the anchors are the RPM curve; the tracker only refines it
+    setup: str = ""             # clips recorded alike (microphone, place, level); without it: those of one file
     shared: bool = False        # the file holds other clips as well; `trim` says which part of it this one is
 
     @property
     def id(self) -> str:
         part = " " + "-".join(f"{v:g}".replace(".", "p") for v in self.trim) + "s" if self.shared else ""
         return _ascii_id(Path(self.file).stem + part) or "clip_" + hashlib.sha1((self.file + part).encode()).hexdigest()[:8]
+
+    @property
+    def recorded_as(self) -> str:
+        return self.setup or os.path.normpath(self.file)
 
     @property
     def label(self) -> str:
@@ -135,6 +140,7 @@ class Output:
     level: str = "smooth"
     peak_dbfs: float = -1.0
     presets: tuple = ()
+    match_recordings: bool = False
 
 
 @dataclass
@@ -281,7 +287,7 @@ def _load(path: Path) -> Manifest:
     clips = []
     for i, c in enumerate(_require(raw, "clips", "car.yaml")):
         where = f"clips[{i}]"
-        _known(c, ("file", "position", "kind", "notes", "trim", "rpm_hint", "anchors", "guide", "use", "checked"), where)
+        _known(c, ("file", "position", "kind", "notes", "trim", "rpm_hint", "anchors", "guide", "setup", "use", "checked"), where)
         pos, kind = str(_require(c, "position", where)), str(_require(c, "kind", where))
         if pos not in POSITIONS:
             raise ManifestError(f"{where}: position '{pos}' not in {POSITIONS}")
@@ -307,13 +313,16 @@ def _load(path: Path) -> Manifest:
         if trim and any(not trim[0] <= t <= trim[1] for t, _ in anchors):
             raise ManifestError(f"{where}: an anchor lies outside trim {list(trim)}; anchor times count from the start of "
                                 "the file, not of the trimmed part")
+        if not isinstance(c.get("setup"), (str, int, float, type(None))) or isinstance(c.get("setup"), bool) or c.get("setup") == "":
+            raise ManifestError(f"{where}: setup is a name for clips recorded alike, e.g. setup: phone at the kerb")
         for key in ("use", "checked", "guide"):
             if not isinstance(c.get(key, True), bool):
                 raise ManifestError(f"{where}: {key} must be true or false")
         if c.get("guide") and not anchors:
             raise ManifestError(f"{where}: guide: true needs anchors; they are the RPM curve the track follows")
         clip = Clip(str(_require(c, "file", where)), pos, kind, str(c.get("notes", "")), trim, lo, hi,
-                    anchors, bool(c.get("use", True)), bool(c.get("checked", False)), bool(c.get("guide", False)))
+                    anchors, bool(c.get("use", True)), bool(c.get("checked", False)), bool(c.get("guide", False)),
+                    "" if c.get("setup") is None else str(c["setup"]))
         if not (path.parent / clip.file).exists():
             raise ManifestError(f"{where}: file not found: {clip.file}")
         clips.append(clip)
@@ -342,7 +351,7 @@ def _load(path: Path) -> Manifest:
         raise ManifestError("car.yaml lists no recording to use (clips is empty, or every clip has use: false)")
     o = raw.get("output") or {}
     _known(o, ("rpms", "spacing", "step", "semitones", "loads", "positions", "loop_seconds", "sample_rate", "bit_depth",
-               "format", "level", "peak_dbfs", "export"), "output")
+               "format", "level", "peak_dbfs", "export", "match_recordings"), "output")
     loop_s = o.get("loop_seconds", [2.0, 4.0])
     loads = o.get("loads", LOADS)
     loads = tuple({True: "on", False: "off"}.get(v, v) if isinstance(v, bool) else str(v)
@@ -360,7 +369,9 @@ def _load(path: Path) -> Manifest:
                  positions=wanted, sample_rate=int(o.get("sample_rate", 48000)),
                  bit_depth=int(o.get("bit_depth", 24)), format=str(o.get("format", "wav")).lower(),
                  min_s=float(loop_s[0]), max_s=float(loop_s[1]), level=str(o.get("level", "smooth")),
-                 peak_dbfs=float(o.get("peak_dbfs", -1.0)))
+                 peak_dbfs=float(o.get("peak_dbfs", -1.0)), match_recordings=o.get("match_recordings", False))
+    if not isinstance(out.match_recordings, bool):
+        raise ManifestError("output.match_recordings must be true or false")
     if out.level not in LEVEL_MODES:
         raise ManifestError(f"output.level '{out.level}' not in {LEVEL_MODES}")
     if out.bit_depth not in (16, 24, 32) or out.format not in ("wav", "flac"):
@@ -420,6 +431,7 @@ output:
   bit_depth: 24
   format: wav
   level: smooth           # smooth | natural | equal
+  # match_recordings: true  # recordings of one position made with different microphones or in different places
   # export: [beamng]      # extra packages next to the plain loops: beamng | sfz | source
 
 # derive:                 # fill a microphone position that was not recorded across the RPM range

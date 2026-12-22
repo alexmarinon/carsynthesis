@@ -1,7 +1,7 @@
 # Benchmarks
 
 The two hard parts of the pipeline, the RPM tracker and the loop builder, are scored against ground truth.
-The numbers below are for carsynth 0.5.2 (tracker version 15).
+The numbers below are for carsynth 0.6.0 (tracker version 15).
 
 ## The sets
 
@@ -27,6 +27,7 @@ python eval_real.py tracker carsynth.rpm:track                  # add --hint --a
 python eval_real.py loops carsynth.loops:build_loop             # add --tracks carsynth.rpm:track
 python real_car.py --tier rich                                  # or --tier poor; add --anchors 5
 python eval_guide.py carsynth.rpm:track                         # guide mode against the truth; add --set heldout
+python eval_match.py                                            # recordings from three microphones; add --set heldout
 ```
 
 Results go to `bench/_results/` (not tracked). `--tracks truth` (the default) gives the builder the true RPM,
@@ -176,6 +177,24 @@ For scale: cross-fading the nearest stretch of recording (`proto/baseline.py`) s
 and pitch (0.00 % RPM error) and no seam above 1.35. With the
 true RPM the builder is within about 2 dB of the real car's own loops; the loss in the last row is the
 tracker's, not the builder's.
+
+### Recordings from different microphones
+
+`output.match_recordings` brings the recordings of a position to one tone and level. `eval_match.py` records one
+simulated engine through three microphones (random smooth EQs of up to 10 dB either way, gains of up to 12 dB) that
+cover different RPM ranges and overlap in part. A recording then carries its microphone's EQ plus the correction; when
+matching works that sum is the same for all three, so the score is how much it differs between them. The last two
+columns match recordings made with one microphone, where every correction is a false one.
+
+| set | sessions | tone, as recorded | matched | level, as recorded | matched | false tone | false level |
+|---|---|---|---|---|---|---|---|
+| dev | 6 | 3.1 dB | 0.7 dB | 5.7 dB | 1.6 dB | 0.6 dB | 1.6 dB |
+| held-out | 6 | 3.1 dB | 0.7 dB | 5.7 dB | 1.6 dB | 0.6 dB | 1.6 dB |
+
+The RPM tracks are the true ones and the microphones differ by an EQ only. Real recordings also differ in room,
+compression and engine, which no EQ undoes. Recordings are compared only where the engine does the same (held, pulling
+up, falling): comparing an idle with a pull through idle RPM taught the matching some 11 dB of throttle as if it were
+microphone.
 
 ## End to end on the real car
 
