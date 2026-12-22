@@ -152,7 +152,7 @@ cars/<slug>/out/
   loops.json            exact RPM, cycles, grade, gain and sources of every loop
   report.html
   export/<preset>/...   only when output.export is set
-  <slug>_loops.zip      with --zip: loops, start samples, exports, loops.json and the report
+  <slug>_loops.zip      with --zip, or when an older one is there: loops, start samples, exports, loops.json and the report
 ```
 
 `<slug>` is `car.slug` in `car.yaml`.

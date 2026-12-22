@@ -223,3 +223,21 @@ def test_exact_anchors_step_as_written_and_a_mistyped_time_is_doubted(tmp_path):
     assert len(late.doubts) == 1 and "[40, 4000]" in late.doubts[0]
     cold = pipeline.track_clip(man, replace(idle, anchors=((0, 1300), (4, 1300)), notes="cold"))
     assert not cold.doubts and pipeline._idle_values(man, [cold], own=True) == [1300.0]
+
+
+def test_a_build_never_leaves_an_older_pack_behind(tmp_path):
+    import zipfile
+
+    from carsynth import cli
+
+    engine(tmp_path)
+    virtual.simulate(tmp_path)
+    pack = tmp_path / "out" / "flat_loops.zip"
+    assert cli.main(["build", str(tmp_path)]) == 0 and not pack.exists()
+    with zipfile.ZipFile(pack, "w") as z:
+        z.writestr("loops/old.wav", b"old")
+    assert cli.main(["build", str(tmp_path)]) == 0
+    with zipfile.ZipFile(pack) as z:
+        names = z.namelist()
+        assert "loops/old.wav" not in names and "loops.json" in names
+        assert all(z.read(n) == (tmp_path / "out" / n).read_bytes() for n in names)

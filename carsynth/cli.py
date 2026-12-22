@@ -79,7 +79,7 @@ def cmd_build(a, loops_wanted: bool = True) -> int:
     from . import pipeline
     man = manifest.load(Path(a.car_dir))
     res = pipeline.build(man, Path(a.out) if a.out else None, use_cache=not a.no_cache, loops_wanted=loops_wanted)
-    if loops_wanted and getattr(a, "zip", False) and res["loops"]:
+    if loops_wanted and res["loops"] and (getattr(a, "zip", False) or (res["out_dir"] / f"{man.slug}_loops.zip").exists()):      # never leave an older pack behind
         print(f"zip: {_zip(res['out_dir'], man.slug)}")
     return 0
 
@@ -124,7 +124,7 @@ def main(argv=None) -> int:
         p.add_argument("--out")
         p.add_argument("--no-cache", action="store_true")
         if wanted:
-            p.add_argument("--zip", action="store_true", help="also write <slug>_loops.zip")
+            p.add_argument("--zip", action="store_true", help="also write <slug>_loops.zip (one that is already there is always renewed)")
         p.set_defaults(fn=(lambda a, w=wanted: cmd_build(a, w)))
     p = sub.add_parser("simulate", help="render the recordings of an engine described in virtual.yaml")
     p.add_argument("car_dir")
