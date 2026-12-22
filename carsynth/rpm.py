@@ -10,7 +10,7 @@ import numpy as np
 from scipy import fft as sfft
 from scipy import interpolate, ndimage, signal
 
-VERSION = "16"
+VERSION = "17"
 
 SR_A = 12000
 HOP_S = 0.01
@@ -566,7 +566,7 @@ def _warnings(info: dict, hints: dict) -> list:
                else "Pin it with rpm_hint or anchors.")
         out.append(f"The engine order is ambiguous: the whole track could also be x{alts[0]['rpm_factor']:g} of what "
                    f"is shown. {fix}")
-    elif hints.get("kind") in ("hold", "coast", "driving") and not pinned and info.get("segments"):
+    elif hints.get("kind") in ("hold", "pull", "coast", "driving") and not pinned and info.get("segments"):
         out.append("A steady clip cannot tell engine orders apart by itself; the RPM shown rests on the cylinder "
                    "count alone. Give rpm_hint if you know the RPM.")
     if info.get("label_switches", 0) >= MANY_SWITCHES:

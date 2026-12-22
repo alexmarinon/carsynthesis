@@ -305,3 +305,14 @@ def test_setup_and_match_recordings_are_read(tmp_path):
         (tmp_path / "car.yaml").write_text(GOOD + f"output: {{match_recordings: {bad}}}\n")
         with pytest.raises(manifest.ManifestError, match=why):
             manifest.load(tmp_path)
+
+
+def test_layers_need_a_level_and_clips_and_tone_is_one_of_two(tmp_path):
+    body = GOOD.replace("kind: rev,", "kind: rev, layer: second,")
+    man = manifest.load(write_car(tmp_path, body + "output: {layers: {second: -3}, tone: smooth}\n"))
+    assert man.output.layers == {"second": -3.0} and man.clips[0].layer == "second" and man.output.tone == "smooth"
+    for text, why in ((body, "every layer needs both"), (GOOD + "output: {layers: {second: -3}}\n", "every layer needs both"),
+                      (body + "output: {layers: {second: loud}}\n", "level against the main voice"), (GOOD + "output: {tone: warm}\n", "output.tone")):
+        (tmp_path / "car.yaml").write_text(text)
+        with pytest.raises(manifest.ManifestError, match=why):
+            manifest.load(tmp_path)

@@ -33,7 +33,7 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    | field | values |
    |---|---|
    | `position` | `exhaust`, `engine_bay`, `interior`, `intake`, `exterior` |
-   | `kind` | `idle`, `rev` (free-rev blips), `sweep` (slow climb), `hold` (steady RPM), `coast` (closed throttle, steady or slowly falling), `cold_start`, `limiter`, `driving` |
+   | `kind` | `idle`, `rev` (free-rev blips), `sweep` (slow climb), `hold` (steady RPM), `pull` (steady RPM under load, as on a dyno), `coast` (closed throttle, steady or slowly falling), `cold_start`, `limiter`, `driving` |
 
    `carsynth new` guesses labels from file names and writes `TODO` where a name says nothing or names two
    positions. Of two kinds in one name the one ranking higher in `cold_start`, `limiter`, `sweep`, `rev`,
@@ -42,8 +42,13 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    description. If a description does not say where the microphone was or what the engine was doing, ask;
    never guess silently.
 
-   A `coast` is closed-throttle material over its whole length, whatever its RPM does; it feeds `off` loops only
-   (a steady clip with the foot off would otherwise count as `on`). Like a hold it needs its RPM.
+   A `coast` is closed-throttle and a `pull` open-throttle material over its whole length, whatever its RPM does: a
+   coast feeds `off` loops only (a steady clip with the foot off would otherwise count as `on`), and a pull is
+   compared with other recordings pulling, not cruising. Like a hold both need their RPM.
+
+   To combine two engines or two sets of recordings into one voice, give the clips of the second a `layer` and set
+   its level in `output.layers`. Without layers the builder takes the best material for each loop, so steady loops
+   push blips out and only one of the two is heard. `output.tone: smooth` then evens out what is left.
 
    `idle` and `hold` mean the clip sits at an RPM. Their whole length is `on` material, whatever the track
    does from frame to frame, except where a hold steps down from one level to the next (that fall feeds

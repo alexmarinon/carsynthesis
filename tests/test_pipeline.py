@@ -598,3 +598,54 @@ def test_a_coast_builds_the_off_throttle_loop(tmp_path):
     loops, _ = pipeline.build_position(man, "exhaust", [recorded(man, 0, y, 2000.0)], 850.0, [2000.0])
     off = [lp for lp in loops if lp.load == "off"]
     assert len(off) == 1 and (off[0].other_direction or 0.0) == 0.0
+
+
+def layered(tmp_path, rpms=(3000.0,)):
+    from carsynth.testing import synth_engine as se
+
+    man = car(tmp_path, [("a", "exhaust", "hold"), ("b", "exhaust", "pull")], "output: {rpms: [3000], loads: [on]}")
+    man.clips[1].layer, man.output.layers = "second", {"second": 0.0}
+    y = [se.render_steady(e, 3000.0, 0.7, "exhaust", dur=4.0).audio.astype(float) for e in ("i4", "boxer4")]
+    return man, [recorded(man, i, y[i], 3000.0) for i in (0, 1)]
+
+
+def test_layers_are_blended_with_equal_cycles_and_in_phase(tmp_path):
+    man, clips = layered(tmp_path)
+    one = pipeline.build_position(man, "exhaust", clips[:1], 850.0, [3000.0])[0][0]
+    both = [lp for lp in pipeline.build_layers(man, "exhaust", clips, 850.0, [3000.0])[0] if lp.rpm == 3000.0]
+    assert len(both) == 1 and both[0].sources == ["a", "b"] and both[0].n_cycles == one.n_cycles and len(both[0].audio) == len(one.audio)
+    assert np.isclose(np.sqrt(np.mean(both[0].audio ** 2)), np.sqrt(np.mean(one.audio ** 2)), rtol=1e-6)
+    under = pipeline.replace(one, audio=np.roll(one.audio, len(one.audio) // one.n_cycles // 3))
+    assert np.corrcoef(pipeline.blend(one, under, 0.0).audio, one.audio)[0, 1] > 0.99                        # turned back into phase
+
+
+def test_a_layer_stands_alone_where_the_main_voice_has_no_loop(tmp_path):
+    man, clips = layered(tmp_path)
+    clips[0].rpm = np.full(len(clips[0].rpm), 1500.0)
+    loops, _ = pipeline.build_layers(man, "exhaust", clips, 850.0, [3000.0])
+    assert [(lp.load, lp.rpm, lp.sources) for lp in loops] == [("on", 3000.0, ["b"])]
+
+
+def test_smooth_tone_brings_back_a_loop_that_stands_out_and_hardly_moves_the_rest(tmp_path):
+    from carsynth import position
+    from carsynth.testing import synth_engine as se
+
+    man = car(tmp_path, [("a", "exhaust", "hold")], "output: {tone: smooth}")
+    rpms = [1500.0, 2000.0, 2500.0, 3000.0, 3500.0, 4000.0, 5000.0, 6000.0]
+    truth = [se.render_steady("i4", r, 0.7, "exhaust", dur=2.0).audio.astype(float)[:int(round(24 * 120 / r * pipeline.SR))] for r in rpms]
+    loops = [pipeline.Loop("exhaust", "on", r, y, 24, 1.0, 0.0, []) for r, y in zip(rpms, truth)]
+    loops[3].audio = position.apply_curve(truth[3], pipeline.SR, np.array([60.0, 400.0, 6000.0]), np.array([-7.0, 0.0, 8.0]))
+
+    def off(i):
+        fc, a = position.band_spectrum_db(loops[i].audio, pipeline.SR)
+        _, b = position.band_spectrum_db(truth[i], pipeline.SR)
+        d = (a - b)[(fc > 60) & (fc < 6000)]
+        return float(np.std(d))
+
+    before = off(3)
+    pipeline.apply_tones(man, loops)
+    assert off(3) < 0.6 * before and max(off(i) for i in range(8) if i != 3) < 2.0
+    kept = [lp.audio.copy() for lp in loops]
+    man.output.tone = "natural"
+    pipeline.apply_tones(man, loops)
+    assert all(np.array_equal(lp.audio, k) for lp, k in zip(loops, kept))

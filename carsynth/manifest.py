@@ -16,9 +16,10 @@ from anyascii import anyascii
 from .position import PRESETS as _PRESETS
 
 POSITIONS = ("exhaust", "engine_bay", "interior", "intake", "exterior")
-KINDS = ("idle", "rev", "sweep", "hold", "coast", "cold_start", "limiter", "driving")
+KINDS = ("idle", "rev", "sweep", "hold", "pull", "coast", "cold_start", "limiter", "driving")
 LOADS = ("on", "off")
 LEVEL_MODES = ("smooth", "natural", "equal")
+TONE_MODES = ("natural", "smooth")
 EXPORT_PRESETS = ("beamng", "sfz", "source")
 
 LAYOUTS = {
@@ -101,6 +102,7 @@ class Clip:
     use: bool = True
     checked: bool = False
     guide: bool = False         # the anchors are the RPM curve; the tracker only refines it
+    layer: str = ""             # clips of a second voice, blended under the first (output.layers)
     setup: str = ""             # clips recorded alike (microphone, place, level); without it: those of one file
     shared: bool = False        # the file holds other clips as well; `trim` says which part of it this one is
 
@@ -138,8 +140,10 @@ class Output:
     min_s: float = 2.0
     max_s: float = 4.0
     level: str = "smooth"
+    tone: str = "natural"
     peak_dbfs: float = -1.0
     presets: tuple = ()
+    layers: dict = field(default_factory=dict)
     match_recordings: bool | tuple = False      # or the recordings whose tone the others are brought to
 
 
@@ -287,7 +291,7 @@ def _load(path: Path) -> Manifest:
     clips = []
     for i, c in enumerate(_require(raw, "clips", "car.yaml")):
         where = f"clips[{i}]"
-        _known(c, ("file", "position", "kind", "notes", "trim", "rpm_hint", "anchors", "guide", "setup", "use", "checked"), where)
+        _known(c, ("file", "position", "kind", "notes", "trim", "rpm_hint", "anchors", "guide", "setup", "layer", "use", "checked"), where)
         pos, kind = str(_require(c, "position", where)), str(_require(c, "kind", where))
         if pos not in POSITIONS:
             raise ManifestError(f"{where}: position '{pos}' not in {POSITIONS}")
@@ -322,7 +326,7 @@ def _load(path: Path) -> Manifest:
             raise ManifestError(f"{where}: guide: true needs anchors; they are the RPM curve the track follows")
         clip = Clip(str(_require(c, "file", where)), pos, kind, str(c.get("notes", "")), trim, lo, hi,
                     anchors, bool(c.get("use", True)), bool(c.get("checked", False)), bool(c.get("guide", False)),
-                    "" if c.get("setup") is None else str(c["setup"]))
+                    str(c.get("layer") or ""), "" if c.get("setup") is None else str(c["setup"]))
         if not (path.parent / clip.file).exists():
             raise ManifestError(f"{where}: file not found: {clip.file}")
         clips.append(clip)
@@ -350,8 +354,8 @@ def _load(path: Path) -> Manifest:
     if not any(c.use for c in clips):
         raise ManifestError("car.yaml lists no recording to use (clips is empty, or every clip has use: false)")
     o = raw.get("output") or {}
-    _known(o, ("rpms", "spacing", "step", "semitones", "loads", "positions", "loop_seconds", "sample_rate", "bit_depth",
-               "format", "level", "peak_dbfs", "export", "match_recordings"), "output")
+    _known(o, ("rpms", "spacing", "step", "semitones", "loads", "positions", "loop_seconds", "sample_rate", "bit_depth", "tone",
+               "format", "level", "peak_dbfs", "export", "match_recordings", "layers"), "output")
     loop_s = o.get("loop_seconds", [2.0, 4.0])
     loads = o.get("loads", LOADS)
     loads = tuple({True: "on", False: "off"}.get(v, v) if isinstance(v, bool) else str(v)
@@ -370,6 +374,13 @@ def _load(path: Path) -> Manifest:
                  bit_depth=int(o.get("bit_depth", 24)), format=str(o.get("format", "wav")).lower(),
                  min_s=float(loop_s[0]), max_s=float(loop_s[1]), level=str(o.get("level", "smooth")),
                  peak_dbfs=float(o.get("peak_dbfs", -1.0)), match_recordings=o.get("match_recordings", False))
+    try:
+        out.layers = {str(k): float(v) for k, v in (o.get("layers") or {}).items()}
+    except (AttributeError, TypeError, ValueError):
+        raise ManifestError("output.layers must give each layer its level against the main voice in dB, e.g. {second: -3}") from None
+    named = {c.layer for c in clips if c.layer}
+    if named != set(out.layers):
+        raise ManifestError(f"output.layers names {sorted(out.layers)}, the clips use layer {sorted(named)}; every layer needs both")
     if isinstance(out.match_recordings, list):
         known = {name for c in clips for name in (c.recorded_as, c.file, Path(c.file).name)}
         lost = [n for n in out.match_recordings if n not in known]
@@ -380,6 +391,9 @@ def _load(path: Path) -> Manifest:
                                              if n in (c.recorded_as, c.file, Path(c.file).name)}))
     elif not isinstance(out.match_recordings, bool):
         raise ManifestError("output.match_recordings must be true, false or a list of recordings")
+    out.tone = str(o.get("tone", "natural"))
+    if out.tone not in TONE_MODES:
+        raise ManifestError(f"output.tone '{out.tone}' not in {TONE_MODES}")
     if out.level not in LEVEL_MODES:
         raise ManifestError(f"output.level '{out.level}' not in {LEVEL_MODES}")
     if out.bit_depth not in (16, 24, 32) or out.format not in ("wav", "flac"):
@@ -439,6 +453,7 @@ output:
   bit_depth: 24
   format: wav
   level: smooth           # smooth | natural | equal
+  # tone: smooth          # recordings of different cars: even out the tone from loop to loop
   # match_recordings: true  # recordings of one position made with different microphones or in different places
   # export: [beamng]      # extra packages next to the plain loops: beamng | sfz | source
 

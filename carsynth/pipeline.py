@@ -20,6 +20,9 @@ from .manifest import Clip, Manifest, fast_idle_word
 SR = audio_io.SR
 REACH = 0.06
 MATCH_POINTS = 4              # RPMs at which two recordings are compared, the ones both cover best, two steps apart
+TONE_SHARE = 0.8              # tone: smooth moves a loop this far towards the ladder's fitted tone,
+TONE_BANDS = 9                # by a curve this many third-octave bands wide,
+TONE_LIMIT_DB = 8.0           # of at most this much
 MOTION_WORD = {"steady": "held", "on": "rising", "off": "falling"}
 STEADY_SPAN_S = 0.5           # for that comparison the engine is held where its RPM moves by less than
 STEADY_LOG = 0.04             # this much in ln(rpm) over this time
@@ -398,10 +401,9 @@ def _motion(t: Tracked) -> dict:
     idle RPM are both `on` material for a loop, but they do not sound alike."""
     rpm = builder_rpm(t)
     ok = np.isfinite(rpm)
-    if t.clip.kind == "coast":
-        return {"steady": np.zeros(len(ok), bool), "on": np.zeros(len(ok), bool), "off": ok}
-    if t.clip.kind in ("idle", "hold"):
-        return {"steady": ok, "on": np.zeros(len(ok), bool), "off": np.zeros(len(ok), bool)}
+    whole = {"idle": "steady", "hold": "steady", "pull": "on", "coast": "off"}.get(t.clip.kind)
+    if whole:
+        return {m: ok if m == whole else np.zeros(len(ok), bool) for m in ("steady", "on", "off")}
     span = max(1, int(round(STEADY_SPAN_S / t.hop)))
     lr = np.interp(np.arange(len(rpm)), np.flatnonzero(ok), np.log(rpm[ok])) if ok.any() else np.zeros(len(rpm))
     lr = ndimage.median_filter(lr, 2 * (span // 5) + 1, mode="nearest")
@@ -495,8 +497,41 @@ def match_recordings(man: Manifest, pos: str, tracked: list) -> tuple:
     return out, notes
 
 
-def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets: list) -> tuple:
-    """(loops, notes on what could not be built)."""
+def blend(main: Loop, under: Loop, level_db: float) -> Loop:
+    """`main` with `under` beneath it at `level_db`, both with the same number of engine cycles. The second is turned to
+    where its engine cycle lines up best with the first, so the firing pulses add instead of beating against each other."""
+    phi = phase_offset_cycles(cycle_harmonics(main.audio, main.n_cycles), cycle_harmonics(under.audio, under.n_cycles))
+    b = np.roll(under.audio, int(round(phi * len(under.audio) / under.n_cycles)))
+    rms = float(np.sqrt(np.mean(main.audio ** 2)))
+    y = main.audio / max(rms, 1e-12) + 10 ** (level_db / 20.0) * b / max(float(np.sqrt(np.mean(b ** 2))), 1e-12)
+    both = [x for x in (main.mean_conf, under.mean_conf) if x is not None]
+    return replace(main, audio=y * rms / max(float(np.sqrt(np.mean(y ** 2))), 1e-12), sources=main.sources + under.sources,
+                   source_seconds=main.source_seconds + under.source_seconds, mean_conf=float(np.mean(both)) if both else None,
+                   unchecked=main.unchecked + under.unchecked, files=tuple(sorted({*main.files, *under.files})))
+
+
+def build_layers(man: Manifest, pos: str, tracked: list, idle: float, targets: list) -> tuple:
+    """(loops of a position with its layers blended, notes). Where only one voice has a loop, that one stands alone."""
+    mine = [t for t in tracked if t.clip.position == pos]
+    main, notes = build_position(man, pos, [t for t in mine if not t.clip.layer], idle, targets)
+    for layer in sorted({t.clip.layer for t in mine if t.clip.layer}):
+        have = {(lp.load, lp.rpm): i for i, lp in enumerate(main)}
+        log(f"  {pos}: layer '{layer}'")
+        under, more = build_position(man, pos, [t for t in mine if t.clip.layer == layer], idle, targets,
+                                     {k: main[i].n_cycles for k, i in have.items()})
+        notes += [n for n in more if n not in notes]
+        for lp in under:
+            i = have.get((lp.load, lp.rpm))
+            if i is None:
+                main.append(lp)
+            elif lp.n_cycles == main[i].n_cycles:
+                main[i] = blend(main[i], lp, man.output.layers[layer])
+        main.sort(key=lambda lp: (lp.load != "any", lp.rpm, lp.load != "on"))
+    return main, notes
+
+
+def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets: list, cycles: dict | None = None) -> tuple:
+    """(loops, notes on what could not be built). `cycles` fixes the length of a loop, {(load, rpm): engine cycles}."""
     mine = [t for t in tracked if t.clip.position == pos]
     hints = man.engine.hints()
     hints.update({"position": pos, "cycle_revs": man.engine.cycle_revs})
@@ -522,7 +557,9 @@ def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets:
             continue
         clips = [{"y": t.y, "sr": SR, "times": t.times, "rpm": builder_rpm(t), "kind": t.clip.kind, "id": t.clip.id}
                  for t in mine]
-        res = loop_builder.build_loop(clips, target, load, hints, cfg)
+        n = (cycles or {}).get((load, float(target)))
+        exact = n and {"min_s": (n - 0.25) * 60.0 * man.engine.cycle_revs / target, "max_s": (n + 0.25) * 60.0 * man.engine.cycle_revs / target}
+        res = loop_builder.build_loop(clips, target, load, hints, exact or cfg)
         if res is None:
             notes.append(f"{name} · {LOAD_WORD[load]} {target:,.0f} rpm: {cover:.2f} s of recording within reach, but no loop "
                          "could be built from it.")
@@ -601,6 +638,35 @@ def _fit_levels(rpms: np.ndarray, db: np.ndarray) -> np.ndarray:
         res = np.abs(db - fit)
         w = 1.0 / np.maximum(1.0, res / 1.5)
     return fit
+
+
+def apply_tones(man: Manifest, loops: list) -> None:
+    """Bring loops whose tone stands out from the ladder nearer to it. The level of every third-octave band is fitted
+    over RPM, and each loop is moved TONE_SHARE of the way to the fit, by a broad curve that leaves the pattern of its
+    harmonics alone."""
+    if man.output.tone != "smooth":
+        return
+    bell = np.hanning(TONE_BANDS + 2)[1:-1]
+    for pos in sorted({lp.position for lp in loops}):
+        moves = {}
+        for load in ("on", "off"):
+            mine = [lp for lp in loops if lp.position == pos and lp.load in (load, "any")]
+            if len(mine) < 5 or not any(lp.load == load for lp in mine):
+                continue
+            spectra = [position_eq.band_spectrum_db(lp.audio, SR) for lp in mine]
+            fc = spectra[0][0]
+            use = (fc > 50) & (fc < 8000)
+            db = np.array([s[1] for s in spectra])
+            db -= db[:, use].mean(axis=1, keepdims=True)
+            rpms = np.array([lp.rpm for lp in mine])
+            off = np.stack([_fit_levels(rpms, db[:, j]) for j in range(len(fc))], axis=1) - db
+            off[:, ~use] = 0.0
+            for lp, d in zip(mine, off):
+                moves.setdefault(id(lp), []).append(np.convolve(np.pad(d, TONE_BANDS // 2, mode="edge"), bell / bell.sum(), "valid"))
+        for lp in loops:
+            if id(lp) in moves:
+                gain = TONE_SHARE * np.clip(np.mean(moves[id(lp)], axis=0), -TONE_LIMIT_DB, TONE_LIMIT_DB)
+                lp.audio = position_eq.apply_curve(lp.audio, SR, fc, gain)
 
 
 def apply_levels(man: Manifest, loops: list) -> None:
@@ -892,7 +958,7 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
                     notes += said
                     for n in said:
                         log(f"  WARNING {n}")
-                made, missed = build_position(man, pos, sounding, idle, targets)
+                made, missed = build_layers(man, pos, sounding, idle, targets)
                 loops += made
                 notes += missed
             elif not any(d.position == pos for d in man.derive):
@@ -907,6 +973,7 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
         index = {"car": {"name": man.name, "slug": man.slug}, "loops": []}
         if loops:
             align_phases(loops)
+            apply_tones(man, loops)
             apply_levels(man, loops)
             grade_loops(man, loops)
             index = write_loops(man, loops, out_dir)

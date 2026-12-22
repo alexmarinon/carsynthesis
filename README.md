@@ -56,6 +56,7 @@ on the way up.
 | slow rev, 10 s or more from idle to near redline (several add up) | `sweep` | on-throttle loops across the range |
 | let the revs fall from high RPM with the throttle closed, a few times | part of `sweep` / `rev` | off-throttle loops |
 | 3 s steady at a few RPMs | `hold` | the best loops; say what RPM each was held at |
+| holding an RPM under load (a dyno, a hill) | `pull` | on-throttle loops with the sound of an engine working |
 | coasting in gear, foot off, 3 s at a few RPMs | `coast` | the best off-throttle loops; say what RPM |
 | a few blips | `rev` | fills gaps; thin on its own |
 | cold start | `cold_start` | engine-start sample |
@@ -85,7 +86,7 @@ engine:
 clips:
   - file: raw/exhaust_idle.mp3
     position: exhaust   # exhaust | engine_bay | interior | intake | exterior
-    kind: idle          # idle | rev | sweep | hold | coast | cold_start | limiter | driving
+    kind: idle          # idle | rev | sweep | hold | pull | coast | cold_start | limiter | driving
   - file: raw/exhaust_hold.mp3
     position: exhaust
     kind: hold
@@ -96,6 +97,7 @@ clips:
     trim: [2.0, 21.5]                     # seconds of the file to keep
     anchors: [[4.2, 3000]]                # known RPM at a known time of the file
     # guide: true                         # the anchors are the RPM curve itself; the tracker only refines it
+    # layer: second                       # a second voice, blended under the first (output.layers)
     # setup: phone at the kerb            # clips recorded alike; by default those of one file (match_recordings)
     checked: true                         # the RPM overlay of this clip was compared with its spectrogram
   - file: raw/walkaround_video.mp3        # one recording, several parts: list it once per part,
@@ -125,6 +127,8 @@ output:
   bit_depth: 24
   format: wav           # wav | flac
   level: smooth         # smooth | natural | equal
+  tone: natural         # natural | smooth (bring loops whose tone stands out nearer to the rest of the ladder)
+  layers: {second: -3}  # optional: level of each clip layer against the main voice, dB
   match_recordings: true  # optional: bring recordings made with different microphones to one tone and level;
                           # or a list of the recordings whose tone the others are brought to
   export: [beamng]      # optional: beamng | sfz | source
@@ -163,6 +167,10 @@ cars/<slug>/out/
 - `natural_db` in `loops.json` is the level each loop was recorded at, against the loudest one of its position:
   a volume curve for loops built with `level: equal`. It means something only where the recordings share a
   level (one recording session, or `match_recordings`).
+- Clips with a `layer` make loops of their own, which are blended under the loops of the clips without one: same RPM,
+  same number of engine cycles, turned so the firing pulses line up. Where only one voice has a loop it stands alone.
+- `tone: smooth` fits how every third-octave band moves over the RPM range and brings each loop most of the way to that
+  fit, by a broad curve of at most 8 dB. For ladders built from several cars; one car recorded once does not need it.
 - With `match_recordings: true` the recordings of a position are compared where two of them cover the same RPM
   with the engine doing the same (held, pulling up, falling), and each gets an EQ (at most 12 dB per band either way, plus a level) that brings it to their common tone.
   They meet in the middle, so a much duller or thinner recording also dulls or thins the others: name the good ones
