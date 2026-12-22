@@ -61,14 +61,15 @@ def transfer_curve(pairs: list, sr: int) -> tuple:
     return fc, np.clip(g, -MAX_GAIN_DB, MAX_GAIN_DB)
 
 
-def matching_curves(observations: list, sr: int) -> tuple:
+def matching_curves(observations: list, sr: int, reference: tuple = ()) -> tuple:
     """EQ curves that bring recordings of one microphone position to a common tone and level.
 
     observations: [{recording: loop, ...}, ...], each holding loops of two or more recordings at one RPM with the engine
     doing the same, so that what differs is microphone, room and recording level. Bands one of them does not hold (a
     low-passed mp3, a phone without low end) take the difference of the nearest band all of them hold. Returns
     (centre_hz, {recording: gain_db}, [groups of recordings linked by observations]). In every group the curves
-    average to zero in each band, so the common tone is the mean of its recordings and none is the reference."""
+    average to zero in each band, so the common tone is the mean of its recordings; with `reference`, the mean of those
+    of its recordings that are named there."""
     names = sorted({k for o in observations for k in o})
     rows, rhs, fc = [], [], None
     for o in observations:
@@ -92,6 +93,11 @@ def matching_curves(observations: list, sr: int) -> tuple:
         joined = set().union(*(group[k] for k in o))
         for k in joined:
             group[k] = joined
+    for g in {id(v): v for v in group.values()}.values():
+        lead = [names.index(n) for n in sorted(g) if n in reference]
+        if lead:
+            members = [names.index(n) for n in sorted(g)]
+            gains[members] -= gains[lead].mean(axis=0)
     out = {}
     for n, g in zip(names, gains):
         g = np.median(g) + np.clip(g - np.median(g), -MATCH_LIMIT_DB, MATCH_LIMIT_DB)

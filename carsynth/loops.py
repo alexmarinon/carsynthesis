@@ -27,7 +27,7 @@ STEADY_SLACK = 1.5            # a longer run wins while its unevenness stays wit
 STEADY_RATE = 0.08            # |d ln(rpm)/dt| per second below which the engine counts as held
 SLOPE_SPAN_S = 0.05
 SMOOTH_SPAN_S = 0.3           # span over which the frame jitter of an RPM track averages out
-STEADY_KINDS = ("idle", "hold")   # clips that sit at an RPM: what their track does within SMOOTH_SPAN_S is jitter
+STEADY_KINDS = ("idle", "hold", "coast")   # clips that sit at an RPM: what their track does within SMOOTH_SPAN_S is jitter
 GRAIN_TOLERANCE = 0.02        # deviation up to which a grain is as good as any other
 GRAIN_REACH = 0.24            # deviation beyond which material is never used
 FIT_TOLERANCE = 0.06          # deviation range over which the RPM sensitivity of the waveform is fitted
@@ -194,10 +194,12 @@ def _direction_mask(dev: np.ndarray, load: str, kind: str | None) -> np.ndarray:
     point takes the trend of the longest span, halving from SMOOTH_SPAN_S, over which a running median
     of the track goes the same way into and out of it; it is held wherever that trend is not a fall,
     and falls only where the longest span says so and no shorter one sees the track climb through it
-    (a swing faster than the longest span can follow).
+    (a swing faster than the longest span can follow). A coast is closed throttle over its whole length.
     """
     if load not in ("on", "off"):
         return np.ones(len(dev), bool)
+    if kind == "coast":                # the label says the throttle is closed, whatever the RPM does
+        return np.full(len(dev), load == "off")
     rate = _slopes(dev, SLOPE_SPAN_S)
     if kind not in STEADY_KINDS:
         return rate.min(axis=0) > -STEADY_RATE if load == "on" else rate.max(axis=0) < -STEADY_RATE

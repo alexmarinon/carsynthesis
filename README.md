@@ -56,6 +56,7 @@ on the way up.
 | slow rev, 10 s or more from idle to near redline (several add up) | `sweep` | on-throttle loops across the range |
 | let the revs fall from high RPM with the throttle closed, a few times | part of `sweep` / `rev` | off-throttle loops |
 | 3 s steady at a few RPMs | `hold` | the best loops; say what RPM each was held at |
+| coasting in gear, foot off, 3 s at a few RPMs | `coast` | the best off-throttle loops; say what RPM |
 | a few blips | `rev` | fills gaps; thin on its own |
 | cold start | `cold_start` | engine-start sample |
 | cold or fast idle | `idle` with `rpm_hint` | an idle loop at that RPM; say what RPM it sat at |
@@ -84,7 +85,7 @@ engine:
 clips:
   - file: raw/exhaust_idle.mp3
     position: exhaust   # exhaust | engine_bay | interior | intake | exterior
-    kind: idle          # idle | rev | sweep | hold | cold_start | limiter | driving
+    kind: idle          # idle | rev | sweep | hold | coast | cold_start | limiter | driving
   - file: raw/exhaust_hold.mp3
     position: exhaust
     kind: hold
@@ -124,7 +125,8 @@ output:
   bit_depth: 24
   format: wav           # wav | flac
   level: smooth         # smooth | natural | equal
-  match_recordings: true  # optional: bring recordings made with different microphones to one tone and level
+  match_recordings: true  # optional: bring recordings made with different microphones to one tone and level;
+                          # or a list of the recordings whose tone the others are brought to
   export: [beamng]      # optional: beamng | sfz | source
 
 derive:
@@ -163,8 +165,8 @@ cars/<slug>/out/
   level (one recording session, or `match_recordings`).
 - With `match_recordings: true` the recordings of a position are compared where two of them cover the same RPM
   with the engine doing the same (held, pulling up, falling), and each gets an EQ (at most 12 dB per band either way, plus a level) that brings it to their common tone.
-  They meet in the middle, so a much duller or thinner recording also dulls or thins the others: set `use: false`
-  on it when better ones cover its RPMs.
+  They meet in the middle, so a much duller or thinner recording also dulls or thins the others: name the good ones
+  (`match_recordings: [exhaust_revs.mp3, exhaust_idle.mp3]`), and the rest is brought to their tone instead.
 - Grades: **A** ship, **B** listen first, **C** do not ship. Each grade lists its reasons (seam, pitch,
   too little recording near that RPM, source pitched too far, too few different engine cycles, mostly
   material of the other throttle state, low tracking confidence, derived, or drawn from a recording

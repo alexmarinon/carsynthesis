@@ -16,7 +16,7 @@ from anyascii import anyascii
 from .position import PRESETS as _PRESETS
 
 POSITIONS = ("exhaust", "engine_bay", "interior", "intake", "exterior")
-KINDS = ("idle", "rev", "sweep", "hold", "cold_start", "limiter", "driving")
+KINDS = ("idle", "rev", "sweep", "hold", "coast", "cold_start", "limiter", "driving")
 LOADS = ("on", "off")
 LEVEL_MODES = ("smooth", "natural", "equal")
 EXPORT_PRESETS = ("beamng", "sfz", "source")
@@ -140,7 +140,7 @@ class Output:
     level: str = "smooth"
     peak_dbfs: float = -1.0
     presets: tuple = ()
-    match_recordings: bool = False
+    match_recordings: bool | tuple = False      # or the recordings whose tone the others are brought to
 
 
 @dataclass
@@ -370,8 +370,16 @@ def _load(path: Path) -> Manifest:
                  bit_depth=int(o.get("bit_depth", 24)), format=str(o.get("format", "wav")).lower(),
                  min_s=float(loop_s[0]), max_s=float(loop_s[1]), level=str(o.get("level", "smooth")),
                  peak_dbfs=float(o.get("peak_dbfs", -1.0)), match_recordings=o.get("match_recordings", False))
-    if not isinstance(out.match_recordings, bool):
-        raise ManifestError("output.match_recordings must be true or false")
+    if isinstance(out.match_recordings, list):
+        known = {name for c in clips for name in (c.recorded_as, c.file, Path(c.file).name)}
+        lost = [n for n in out.match_recordings if n not in known]
+        if lost or not out.match_recordings:
+            raise ManifestError(f"output.match_recordings: no recording is called {lost}; name files or setups of the clips" if lost else
+                                "output.match_recordings: the list is empty; name the recordings that set the tone, or write true")
+        out.match_recordings = tuple(sorted({c.recorded_as for c in clips for n in out.match_recordings
+                                             if n in (c.recorded_as, c.file, Path(c.file).name)}))
+    elif not isinstance(out.match_recordings, bool):
+        raise ManifestError("output.match_recordings must be true, false or a list of recordings")
     if out.level not in LEVEL_MODES:
         raise ManifestError(f"output.level '{out.level}' not in {LEVEL_MODES}")
     if out.bit_depth not in (16, 24, 32) or out.format not in ("wav", "flac"):

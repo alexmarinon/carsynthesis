@@ -65,7 +65,7 @@ def test_steady_material_is_looped_as_it_is(hold):
 
 @pytest.mark.parametrize("kind", ["idle", "hold"])
 def test_frame_jitter_does_not_shred_a_steady_clip(hold, kind):
-    assert loops.STEADY_KINDS == ("idle", "hold")
+    assert loops.STEADY_KINDS == ("idle", "hold", "coast")
     clip = jittered(hold, kind)
     for load in ("on", "any"):
         res = loops.build_loop([clip], 3000.0, load, dict(HINTS), dict(CFG))

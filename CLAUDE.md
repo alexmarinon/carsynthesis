@@ -33,7 +33,7 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    | field | values |
    |---|---|
    | `position` | `exhaust`, `engine_bay`, `interior`, `intake`, `exterior` |
-   | `kind` | `idle`, `rev` (free-rev blips), `sweep` (slow climb), `hold` (steady RPM), `cold_start`, `limiter`, `driving` |
+   | `kind` | `idle`, `rev` (free-rev blips), `sweep` (slow climb), `hold` (steady RPM), `coast` (closed throttle, steady or slowly falling), `cold_start`, `limiter`, `driving` |
 
    `carsynth new` guesses labels from file names and writes `TODO` where a name says nothing or names two
    positions. Of two kinds in one name the one ranking higher in `cold_start`, `limiter`, `sweep`, `rev`,
@@ -41,6 +41,9 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    next to another kind gives `TODO`. A guess is only a guess: check every label against the user's
    description. If a description does not say where the microphone was or what the engine was doing, ask;
    never guess silently.
+
+   A `coast` is closed-throttle material over its whole length, whatever its RPM does; it feeds `off` loops only
+   (a steady clip with the foot off would otherwise count as `on`). Like a hold it needs its RPM.
 
    `idle` and `hold` mean the clip sits at an RPM. Their whole length is `on` material, whatever the track
    does from frame to frame, except where a hold steps down from one level to the next (that fall feeds
@@ -193,7 +196,9 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    name for files recorded alike (one phone, one place), different names for the parts of a video before and
    after a cut. A cut shows as a break in the harmonic lines, or as the same thing (idle, closed throttle) at
    another level and tone before and after it; a jump in level or treble through which the lines run on is only
-   the throttle opening. The log lists the RPMs each match rests on, and a note the groups of recordings that
+   the throttle opening. When some recordings only fill gaps (loops of
+   another car, a dull phone), list the ones that set the tone: `match_recordings: [name, ...]`, file names or
+   setups; otherwise every added file pulls the common tone its way. The log lists the RPMs each match rests on, and a note the groups of recordings that
    nothing links: each group is matched within itself. Leave the option off for files from one session.
 
    `level: smooth` (the default) fits one level curve through the loops, `equal` gives every loop the same

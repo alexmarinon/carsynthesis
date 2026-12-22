@@ -398,6 +398,8 @@ def _motion(t: Tracked) -> dict:
     idle RPM are both `on` material for a loop, but they do not sound alike."""
     rpm = builder_rpm(t)
     ok = np.isfinite(rpm)
+    if t.clip.kind == "coast":
+        return {"steady": np.zeros(len(ok), bool), "on": np.zeros(len(ok), bool), "off": ok}
     if t.clip.kind in ("idle", "hold"):
         return {"steady": ok, "on": np.zeros(len(ok), bool), "off": np.zeros(len(ok), bool)}
     span = max(1, int(round(STEADY_SPAN_S / t.hop)))
@@ -471,7 +473,8 @@ def match_recordings(man: Manifest, pos: str, tracked: list) -> tuple:
     alike = "no two recordings cover the same RPM with the engine doing the same (held, pulling up, falling)"
     if not seen:
         return mine, [f"{name}: match_recordings changed nothing; {alike}."]
-    freqs, gains, groups = position_eq.matching_curves(seen, SR)
+    lead = man.output.match_recordings
+    freqs, gains, groups = position_eq.matching_curves(seen, SR, lead if isinstance(lead, tuple) else ())
     notes = []
     alone = sorted(set(setups) - set(gains))
     if alone or len(groups) > 1:

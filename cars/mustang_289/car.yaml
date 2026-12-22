@@ -82,7 +82,7 @@ clips:
               [24.2, 2215], [24.3, 2530], [24.4, 2675], [24.5, 2500], [24.6, 2370], [24.7, 2140], [24.8, 2040],
               [24.9, 1980]]
     guide: true
-    notes: "0:12-0:25 periodic revs from rear stationary. Its RPM scale is uncertain by a factor of two: two independent readings give the curve above (1700-3800 rpm, the spacing of its harmonics taken as the engine cycle), a third gives half of it, and a cut in the video at 11.5 s separates the revs from the idle that could decide. Used at the user's request, 2026-12-20."
+    notes: "0:12-0:25 periodic revs from rear stationary. Its RPM scale is uncertain by a factor of two: two independent readings give the curve above (1700-3800 rpm, the spacing of its harmonics taken as the engine cycle), a third gives half of it, and a cut in the video at 11.5 s separates the revs from the idle that could decide. Used at the user's request, 2026-12-20. A later test supports the curve above: with the audio resampled to constant engine angle, nothing stands halfway between the harmonics (-1.1 dB against the floor, as for the correctly labelled Ford revs at -1.2; the Ford revs labelled an octave too high show +6.9)."
   - file: raw/1965_Shelby_GT350_exhaust_sound_on_a_cold_morning.mp3
     position: exhaust
     kind: idle
@@ -135,12 +135,62 @@ clips:
     guide: true
     notes: "not described by the user: the idle the revs come down to, about 985 rpm (harmonics 8.2 Hz apart)"
 
+  - file: raw/coyote_off_1250.flac
+    position: exhaust
+    kind: coast
+    rpm_hint: {min: 1125, max: 1375}
+    anchors: [[0.05, 1250], [0.9, 1250]]
+    guide: true
+    notes: "not from the user: closed throttle, coasting at 1250 rpm, a loop of https://github.com/chrfalch/infinite-driver (public/audio/engine-v8), which cuts it from videos of 5.0 Mustangs, engine-dyno runs and an idle recording. Not a 289. RPM as labelled there; its half orders and the empty gaps between its harmonics confirm the label."
+  - file: raw/coyote_off_1500.flac
+    position: exhaust
+    kind: coast
+    rpm_hint: {min: 1350, max: 1650}
+    anchors: [[0.05, 1500], [0.9, 1500]]
+    guide: true
+    notes: "not from the user: closed throttle, coasting at 1500 rpm, a loop of https://github.com/chrfalch/infinite-driver (public/audio/engine-v8), which cuts it from videos of 5.0 Mustangs, engine-dyno runs and an idle recording. Not a 289. RPM as labelled there; its half orders and the empty gaps between its harmonics confirm the label."
+  - file: raw/coyote_off_1750.flac
+    position: exhaust
+    kind: coast
+    rpm_hint: {min: 1575, max: 1925}
+    anchors: [[0.05, 1750], [0.9, 1750]]
+    guide: true
+    notes: "not from the user: closed throttle, coasting at 1750 rpm, a loop of https://github.com/chrfalch/infinite-driver (public/audio/engine-v8), which cuts it from videos of 5.0 Mustangs, engine-dyno runs and an idle recording. Not a 289. RPM as labelled there; its half orders and the empty gaps between its harmonics confirm the label."
+  - file: raw/coyote_off_2000.flac
+    position: exhaust
+    kind: coast
+    rpm_hint: {min: 1800, max: 2200}
+    anchors: [[0.05, 2000], [0.9, 2000]]
+    guide: true
+    notes: "not from the user: closed throttle, coasting at 2000 rpm, a loop of https://github.com/chrfalch/infinite-driver (public/audio/engine-v8), which cuts it from videos of 5.0 Mustangs, engine-dyno runs and an idle recording. Not a 289. RPM as labelled there; its half orders and the empty gaps between its harmonics confirm the label."
+  - file: raw/coyote_off_2250.flac
+    position: exhaust
+    kind: coast
+    rpm_hint: {min: 2025, max: 2475}
+    anchors: [[0.05, 2250], [0.9, 2250]]
+    guide: true
+    notes: "not from the user: closed throttle, coasting at 2250 rpm, a loop of https://github.com/chrfalch/infinite-driver (public/audio/engine-v8), which cuts it from videos of 5.0 Mustangs, engine-dyno runs and an idle recording. Not a 289. RPM as labelled there; its half orders and the empty gaps between its harmonics confirm the label."
+  - file: raw/coyote_off_2500.flac
+    position: exhaust
+    kind: coast
+    rpm_hint: {min: 2250, max: 2750}
+    anchors: [[0.05, 2500], [0.9, 2500]]
+    guide: true
+    notes: "not from the user: closed throttle, coasting at 2500 rpm, a loop of https://github.com/chrfalch/infinite-driver (public/audio/engine-v8), which cuts it from videos of 5.0 Mustangs, engine-dyno runs and an idle recording. Not a 289. RPM as labelled there; its half orders and the empty gaps between its harmonics confirm the label."
+  - file: raw/coyote_off_2750.flac
+    position: exhaust
+    kind: coast
+    rpm_hint: {min: 2475, max: 3025}
+    anchors: [[0.05, 2750], [0.9, 2750]]
+    guide: true
+    notes: "not from the user: closed throttle, coasting at 2750 rpm, a loop of https://github.com/chrfalch/infinite-driver (public/audio/engine-v8), which cuts it from videos of 5.0 Mustangs, engine-dyno runs and an idle recording. Not a 289. RPM as labelled there; its half orders and the empty gaps between its harmonics confirm the label."
+
 output:
-  rpms: [750, 1150, 1500, 1750, 2000, 2250, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000]
+  rpms: [750, 1150, 1250, 1500, 1750, 2000, 2250, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000]
   loads: ["on", "off"]
   loop_seconds: [2.0, 4.0]
   sample_rate: 48000
   bit_depth: 24
   format: wav
   level: equal
-  match_recordings: true
+  match_recordings: [Ford_Mustang_1965_V8_sound.mp3, 1965_Shelby_GT350_exhaust_sound_on_a_cold_morning.mp3, Mustang_1965_289_V8_bretagne.mp3, Mustang_1965_V8_289_-_perfect_exhaust_sound.mp3]

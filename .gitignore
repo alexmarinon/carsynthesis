@@ -10,3 +10,4 @@ bench/_results/
 *.pyc
 proto/scratch_*/
 cars/mustang_289/raw/
+cars/coyote_v8/raw/

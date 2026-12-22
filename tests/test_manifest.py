@@ -298,6 +298,10 @@ def test_setup_and_match_recordings_are_read(tmp_path):
         (tmp_path / "car.yaml").write_text(GOOD.replace("kind: rev,", f"kind: rev, setup: {bad},"))
         with pytest.raises(manifest.ManifestError, match="setup is a name"):
             manifest.load(tmp_path)
-    (tmp_path / "car.yaml").write_text(GOOD + "output: {match_recordings: raw/a.mp3}\n")
-    with pytest.raises(manifest.ManifestError, match="match_recordings must be true or false"):
-        manifest.load(tmp_path)
+    for name in ("a.mp3", "raw/a.mp3"):
+        (tmp_path / "car.yaml").write_text(GOOD + f"output: {{match_recordings: [{name}]}}\n")
+        assert manifest.load(tmp_path).output.match_recordings == ("raw/a.mp3",)
+    for bad, why in (("raw/a.mp3", "true, false or a list"), ("[b.mp3]", "no recording is called"), ("[]", "the list is empty")):
+        (tmp_path / "car.yaml").write_text(GOOD + f"output: {{match_recordings: {bad}}}\n")
+        with pytest.raises(manifest.ManifestError, match=why):
+            manifest.load(tmp_path)

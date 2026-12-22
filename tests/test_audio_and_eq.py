@@ -92,3 +92,15 @@ def test_a_harmonic_on_a_band_edge_does_not_jump_between_bands():
     _, b = position.band_spectrum_db(sum(np.sin(2 * np.pi * f * 1.0005 * t) for f in (100, 200, 400)), sr)
     near = (fc > 80) & (fc < 500) & (a > a.max() - 20)
     assert near.sum() >= 5 and np.abs(a - b)[near].max() < 0.5
+
+
+def test_matching_does_not_depend_on_the_order_python_hashes_names_in():
+    code = ("import numpy as np; from carsynth import position; r = np.random.default_rng(0); "
+            "o = [{a: r.standard_normal(9600) for a in p} for p in (('one', 'two'), ('two', 'three'), ('three', 'four'), ('four', 'five'))]; "
+            "_, g, _ = position.matching_curves(o, 48000, ('one', 'three', 'five')); print(b''.join(g[k].tobytes() for k in sorted(g)).hex())")
+    import os
+    import sys
+
+    seen = {subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONHASHSEED": str(k)}, capture_output=True, text=True, check=True).stdout
+            for k in range(4)}
+    assert len(seen) == 1

@@ -568,3 +568,33 @@ def test_where_a_start_sample_is_cut_does_not_depend_on_the_eq():
     dull = position.apply_curve(y, pipeline.SR, np.array([50.0, 8000.0]), np.array([10.0, -20.0]))
     a, b = oneshots.extract_start(y, pipeline.SR, t, rpm), oneshots.extract_start(y, pipeline.SR, t, rpm, dull)
     assert (a["onset_s"], a["end_s"], len(a["audio"])) == (b["onset_s"], b["end_s"], len(b["audio"])) and not np.allclose(a["audio"], b["audio"])
+
+
+def test_a_named_recording_keeps_its_tone_and_the_other_is_brought_to_it(tmp_path):
+    from carsynth import position
+
+    man, clips = two_setups(tmp_path)
+    man.output.match_recordings = ("raw/a.mp3",)
+    out, _ = pipeline.match_recordings(man, "exhaust", clips)
+    fc, a = position.band_spectrum_db(clips[0].y, pipeline.SR)
+    _, b = position.band_spectrum_db(out[0].y, pipeline.SR)
+    assert np.abs(a - b)[(fc > 60) & (fc < 8000)].max() < 0.1 and tone_gap(out) < 0.6 * tone_gap(clips)
+
+
+def test_a_coast_is_closed_throttle_material_only(tmp_path):
+    man = car(tmp_path, [("coast", "exhaust", "coast"), ("hold", "exhaust", "hold")])
+    coast, hold = tracked(man, "coast", flat(2000, 4)), tracked(man, "hold", flat(2000, 4))
+    assert pipeline.load_mask(coast, "off").mean() > 0.95 and not pipeline.load_mask(coast, "on").any()
+    assert pipeline.load_mask(hold, "on").mean() > 0.95 and not pipeline.load_mask(hold, "off").any()
+    motion = pipeline._motion(coast)
+    assert motion["off"].all() and not motion["steady"].any()
+
+
+def test_a_coast_builds_the_off_throttle_loop(tmp_path):
+    from carsynth.testing import synth_engine as se
+
+    man = car(tmp_path, [("coast", "exhaust", "coast")], "output: {rpms: [2000]}")
+    y = se.render_steady("i4", 2000.0, 0.05, "exhaust", dur=4.0).audio.astype(float)
+    loops, _ = pipeline.build_position(man, "exhaust", [recorded(man, 0, y, 2000.0)], 850.0, [2000.0])
+    off = [lp for lp in loops if lp.load == "off"]
+    assert len(off) == 1 and (off[0].other_direction or 0.0) == 0.0
