@@ -97,6 +97,7 @@ clips:
     trim: [2.0, 21.5]                     # seconds of the file to keep
     anchors: [[4.2, 3000]]                # known RPM at a known time of the file
     # guide: true                         # the anchors are the RPM curve itself; the tracker only refines it
+    # exact: true                         # the RPM is known, straight from anchor to anchor; nothing is tracked
     # layer: second                       # a second voice, blended under the first (output.layers)
     # setup: phone at the kerb            # clips recorded alike; by default those of one file (match_recordings)
     checked: true                         # the RPM overlay of this clip was compared with its spectrogram
@@ -191,6 +192,12 @@ then makes loops from them like from any upload. `cars/subaru_sti/virtual.yaml` 
 what makes it rumble. A simulated car has exact RPM and a clean, even ladder, but it is a model, not the car: grades say
 that a loop is technically sound, not that it sounds like the real one. Recordings of the car always beat it. A new
 `simulate` overwrites `car.yaml`.
+
+A real exhaust never makes the same sound twice, and an engine that does is heard as a synthesizer. So no two combustions
+of the model are alike, the gas they push out is turbulent, and pipes, tailpipes, muffler skin, engine and air box are
+heard in a yard and not in a void. How much of the sound repeats was set by recordings of three real engines: under load
+the part that comes back every cycle is about 10 dB above the rest below 150 Hz, level with it around 1 kHz and 7 dB
+below it at 1.5 to 4 kHz, and neighbouring cycles are 0.8 alike (an exact copy is 1).
 
 ## Turbo sounds for any car
 

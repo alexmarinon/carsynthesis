@@ -53,6 +53,32 @@ def test_unequal_headers_make_the_rumble(tmp_path):
         assert got[0] > got[1] + 8.0
 
 
+def cycles(y, rpm):
+    per = 120.0 / rpm * virtual.SR
+    return np.array([np.interp(np.arange(2048) / 2048 * per + i * per, np.arange(len(y)), y) for i in range(int(len(y) // per))]), per
+
+
+def repeats_db(y, rpm, lo, hi):
+    """Energy that comes back every engine cycle over energy that does not, between two frequencies."""
+    x, per = cycles(y, rpm)
+    s = np.fft.rfft(x, axis=1)
+    f = np.arange(s.shape[1]) / per * virtual.SR
+    m, rest = (f >= lo) & (f < hi), s.var(0) * len(x) / (len(x) - 1)
+    return 10 * np.log10(np.maximum(np.abs(s.mean(0)) ** 2 - rest / len(x), 0)[m].sum() / rest[m].sum())
+
+
+@pytest.mark.parametrize("rpm, load", [(800, 0.09), (2000, 1.0), (2000, 0.0), (5000, 1.0), (5000, 0.0)])
+def test_no_two_cycles_are_alike_and_none_is_a_stranger(tmp_path, rpm, load):
+    """Real exhaust recordings: 2 to 15 dB, -11 to +5 dB, -13 to -5 dB and a likeness of 0.4 to 0.96. An engine that repeats
+    better than that is heard as a synthesizer, one that repeats worse as wind."""
+    y = virtual.steady(engine(tmp_path), rpm, load, "exhaust", 3, 5.0)
+    assert 1 < repeats_db(y, rpm, 40, 150) < 18
+    assert -13 < repeats_db(y, rpm, 500, 1500) < 5
+    assert -20 < repeats_db(y, rpm, 1500, 4000) < 0
+    x, _ = cycles(y, rpm)
+    assert 0.4 < np.mean([np.corrcoef(a, b)[0, 1] for a, b in zip(x, x[1:])]) < 0.97
+
+
 def test_simulate_writes_a_car_the_pipeline_builds(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "log", lambda *_: None)
     engine(tmp_path)
@@ -71,11 +97,11 @@ def test_simulate_writes_a_car_the_pipeline_builds(tmp_path, monkeypatch):
 
 
 def test_the_starter_hands_over_to_the_engine_without_a_hole(tmp_path):
-    y, fire, _ = virtual.cold_start(engine(tmp_path))
+    y, curve = virtual.cold_start(engine(tmp_path))
     h = virtual.SR // 50
     db = lambda v: 20 * np.log10(np.std(v) + 1e-12)
     settled = db(y[-3 * virtual.SR:])
-    k = int(fire * virtual.SR)
+    k = int(curve[0][0] * virtual.SR)
     assert min(db(y[i:i + h]) for i in range(k - 10 * h, k + 20 * h, h)) > settled - 15.0
 
 
@@ -117,7 +143,7 @@ def test_mistakes_in_turbo_yaml_are_named(tmp_path):
             turbo.load(tmp_path)
 
 
-def test_a_v8_is_followed_and_its_name_survives(tmp_path):
+def test_a_v8_runs_at_its_rpm_and_its_name_survives(tmp_path):
     text = ("name: \"Mustang: 5.0 #22\"\nslug: \"0123\"\nlayout: v8_cross\nidle_rpm: 700\nredline_rpm: 6500\nfiring_order: [1, 8, 4, 3, 6, 5, 7, 2]\n"
             "header_m: {1: 0.7, 2: 0.75, 3: 0.8, 4: 0.9, 5: 0.7, 6: 0.8, 7: 0.85, 8: 0.9}\nrpms: [3000]\nseconds: 3.0\npositions: [exterior]\n")
     engine(tmp_path, text)
@@ -130,5 +156,24 @@ def test_a_v8_is_followed_and_its_name_survives(tmp_path):
     assert not (tmp_path / "raw" / "sim_exhaust_on_9000.flac").exists() and (tmp_path / "raw" / "mine.flac").exists()
     for c in man.clips:
         if c.kind in ("pull", "coast"):
-            t = pipeline.track_clip(man, c)
-            assert np.mean(np.isfinite(t.rpm)) > 0.9 and abs(np.nanmedian(t.rpm) / 3000 - 1) < 0.01
+            assert np.all(pipeline.track_clip(man, c).rpm == 3000)
+            y, _ = sf.read(tmp_path / c.file)
+            assert max(range(2940, 3061, 10), key=lambda r: repeats_db(y, r, 40, 1000)) == 3000
+
+
+def test_an_exact_clip_is_taken_at_its_word(tmp_path):
+    engine(tmp_path)
+    virtual.simulate(tmp_path)
+    text = (tmp_path / "car.yaml").read_text()
+    man = manifest.load(tmp_path)
+    start = next(c for c in man.clips if c.kind == "cold_start")
+    t = pipeline.track_clip(man, start)
+    k = np.argmax(np.isfinite(t.rpm))
+    assert abs(t.times[k] - start.anchors[0][0]) < 0.02 and np.isfinite(t.rpm[k:-20]).all() and not t.doubts and not t.warnings
+    for bad in ("exact: true, guide: true", "exact: 1"):
+        (tmp_path / "car.yaml").write_text(text.replace("exact: true", bad, 1))
+        with pytest.raises(manifest.ManifestError, match="exact"):
+            manifest.load(tmp_path)
+    (tmp_path / "car.yaml").write_text(text.replace("[[0, 800], [4.0, 800]]", "[[0, 800]]", 1))
+    with pytest.raises(manifest.ManifestError, match="two or more anchors"):
+        manifest.load(tmp_path)

@@ -150,7 +150,13 @@ def track_clip(man: Manifest, clip: Clip, use_cache: bool = True) -> Tracked:
     hints = clip_hints(man, clip)
     work = man.root / "work"
     cache = work / f"{clip.id}.{_cache_key(man, clip, hints)}.npz"
-    if use_cache and cache.exists():
+    if clip.exact:
+        times = np.arange(1 + int(len(y) / SR / rpm_tracker.HOP_S)) * rpm_tracker.HOP_S
+        at, value = np.array(sorted(hints["anchors"])).T
+        rpm = np.interp(times, at, value, left=np.nan, right=np.nan)
+        conf, filled = np.isfinite(rpm).astype(float), np.zeros(len(rpm), bool)
+        notes, remarks = [], []
+    elif use_cache and cache.exists():
         z = np.load(cache)
         times, rpm, conf, filled = z["times"], z["rpm"], z["conf"], z["filled"]
         notes, remarks = json.loads(str(z["notes"])), json.loads(str(z["remarks"]))
@@ -242,7 +248,7 @@ def clip_warnings(man: Manifest, tr: Tracked) -> tuple:
         txt = ", ".join(f"{a:.1f}-{max(b, a + 0.1):.1f} s" for a, b in spans[:4]) + (" ..." if len(spans) > 4 else "")
         w.append(f"Low tracking confidence for {low.sum() * tr.hop:.1f} s, within {txt} of the file; those parts are "
                  "not used for loops.")
-    if _jumps(tr.times, tr.rpm, tr.hop):
+    if not tr.clip.exact and _jumps(tr.times, tr.rpm, tr.hop):
         doubt.append("The RPM track has sudden jumps; look at the spectrogram overlay before trusting loops from this clip.")
     return w + doubt, doubt
 
@@ -927,8 +933,11 @@ def analyse(man: Manifest, use_cache: bool = True) -> list:
         t = track_clip(man, clip, use_cache)
         ok = np.isfinite(t.rpm)
         rng = f"{np.min(t.rpm[ok]):.0f}-{np.max(t.rpm[ok]):.0f} rpm" if ok.any() else "engine not found"
-        share = (f"followed {100 * t.followed.mean():.0f} %, taken from the guide {100 * (ok & ~t.followed).mean():.0f} %"
-                 if clip.guide else f"tracked {100 * ok.mean():.0f} %")
+        share = f"tracked {100 * ok.mean():.0f} %"
+        if clip.exact:
+            share = "RPM as given"
+        elif clip.guide:
+            share = f"followed {100 * t.followed.mean():.0f} %, taken from the guide {100 * (ok & ~t.followed).mean():.0f} %"
         log(f"  {len(t.y) / SR:.1f} s, {share}, {rng}")
         for w in t.warnings:
             log(f"  WARNING {w}")

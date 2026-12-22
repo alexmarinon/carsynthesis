@@ -1,14 +1,17 @@
 """Recordings of an engine nobody recorded: `carsynth simulate cars/<slug>` renders them from the geometry in virtual.yaml.
 
 Every exhaust valve opening sends a blowdown pulse down its own header pipe. Length and loss of that pipe decide when and
-how strongly it reaches the collector; a turbine, a cat-back pipe that rings between its ends, a muffler and the open tip
-follow. The result is written to raw/ as steady clips at known RPM, with a car.yaml that labels them, and then goes
+how strongly it reaches the collector; a turbine, a cat-back pipe that rings between its ends, a muffler and the open tips
+follow. No two combustions are alike, and the gas they push out is turbulent: that noise is gated by the pulses and leaves
+through the same pipes. Tips, muffler skin, engine and air box are separate sources in an open yard, heard by a microphone
+and a recorder. The result is written to raw/ as steady clips at known RPM, with a car.yaml that labels them, and then goes
 through the same pipeline as a real recording. Deterministic: the same virtual.yaml gives the same files.
 """
 from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, fields
 from pathlib import Path
 
@@ -20,7 +23,10 @@ from scipy import signal
 from .manifest import LAYOUTS, ManifestError
 
 SR = 48000
-MIC = {"exhaust": (0.0, 0.0), "exterior": (0.35, -26.0)}     # share of ground reflection, level of the valve gear (dB)
+MIC = {"exhaust": (-1.2, 0.35, 0.32), "exterior": (1.0, 4.2, 0.9)}       # metres: forward of the tailpipes, left, up
+AT = {"shell": (0.7, 0.1, 0.35), "block": (3.5, 0.0, 0.5), "intake": (3.8, 0.4, 0.85)}          # muffler, engine, air box
+WALLS = ((0, -7.5, 0.55), (1, 9.0, 0.5), (1, -13.0, 0.5))                 # an open yard: axis, position, share sent back
+BODY = ((0.15, -0.28), (0.29, 0.09), (0.46, 0.17), (0.80, 0.19), (0.93, -0.19), (1.04, 0.25))   # detours along the bumper and floor: metres, share
 EVO_DEG = 130.0                                              # the exhaust valve opens this far after top dead centre
 
 
@@ -39,10 +45,11 @@ class VirtualEngine:
     exhaust_m: float = 3.4            # collector or turbine to tailpipe
     muffler: float = 0.5              # 0 straight pipe .. 1 quiet
     rasp: float = 0.5
+    outlets: int = 2                  # tailpipes, side by side
     seed: int = 1
     rpms: tuple = ()
     positions: tuple = ("exhaust",)
-    seconds: float = 6.0
+    seconds: float = 8.0
 
 
 def read_yaml(path: Path) -> dict:
@@ -78,15 +85,15 @@ def load(car_dir: Path) -> VirtualEngine:
     lost = {"name", "slug", "layout", "idle_rpm", "redline_rpm", "firing_order", "header_m", "rpms"} - set(raw)
     if lost:
         raise ManifestError(f"virtual.yaml needs {sorted(lost)}")
-    numbers(raw, "virtual.yaml", ("idle_rpm", "redline_rpm", "header_loss_db_per_m", "exhaust_m", "muffler", "rasp", "seed", "seconds"), ("rpms", "firing_deg"))
+    numbers(raw, "virtual.yaml", ("idle_rpm", "redline_rpm", "header_loss_db_per_m", "exhaust_m", "muffler", "rasp", "outlets", "seed", "seconds"), ("rpms", "firing_deg"))
     if not isinstance(raw["header_m"], dict) or not isinstance(raw["firing_order"], list) or not all(
             isinstance(v, (int, float)) and 0 < v < 10 for v in raw["header_m"].values()):
         raise ManifestError("virtual.yaml: firing_order is a list of cylinders, header_m gives each its pipe length in metres")
     e = VirtualEngine(**{k: tuple(v) if isinstance(v, list) else v for k, v in raw.items()})
     if e.layout.startswith("rotary"):
         raise ManifestError("virtual.yaml: rotary engines cannot be simulated, only four-strokes")
-    if e.exhaust_m < 0.5 or e.muffler > 1 or e.rasp > 2 or e.seconds < 3 or e.idle_rpm < 300 or int(e.seed) != e.seed:
-        raise ManifestError("virtual.yaml: exhaust_m from 0.5, muffler up to 1, rasp up to 2, seconds from 3, idle_rpm from 300, a whole seed")
+    if e.exhaust_m < 0.5 or e.muffler > 1 or e.rasp > 2 or e.seconds < 3 or e.idle_rpm < 300 or int(e.seed) != e.seed or not 1 <= e.outlets <= 8 or int(e.outlets) != e.outlets:
+        raise ManifestError("virtual.yaml: exhaust_m from 0.5, muffler up to 1, rasp up to 2, seconds from 3, idle_rpm from 300, a whole seed, 1 to 8 outlets")
     if len({round(r) for r in e.rpms}) != len(e.rpms):
         raise ManifestError("virtual.yaml: rpms lists the same speed twice")
     if e.layout not in LAYOUTS:
@@ -138,12 +145,28 @@ def _scatter(x, delays_ms=(0.71, 1.63, 2.9, 4.3), g=0.45):
     return x
 
 
-def _wander(n, rng, depth):
+def _modes(x, hz, q, gain):
+    """Panels and castings ring at a handful of frequencies."""
+    return sum(g * signal.lfilter(*signal.iirpeak(f, q, fs=SR), x) for f, g in zip(hz, gain))
+
+
+def _wander(n, rng, depth, hz=0.8, at=None):
+    """Slow drift below `hz`, for every sample or only at the sample positions `at`."""
+    at = np.arange(n) if at is None else at
     if depth <= 0:
-        return np.zeros(n)
+        return np.zeros(len(at))
     m = n // 480 + 40
-    w = signal.sosfiltfilt(signal.butter(2, 0.8 / 50.0, output="sos"), rng.standard_normal(m))
-    return np.interp(np.arange(n) / 480.0, np.arange(m), depth * w / np.std(w))
+    w = signal.sosfiltfilt(signal.butter(2, hz / 50.0, output="sos"), rng.standard_normal(m))
+    return np.interp(at / 480.0, np.arange(m), depth * w / np.std(w))
+
+
+def _eddies(n, rng, low, high):
+    """Turbulence: pink noise between two frequencies, coming in gusts of every length and not as an even hiss."""
+    white = rng.standard_normal((2, n + 4800))
+    w = signal.lfilter([0.049922, -0.095994, 0.050613, -0.004409], [1, -2.494956, 2.017266, -0.522189], white[0])
+    g = _onepole(_onepole(white[1], 8.0), 160.0)[4800:]
+    w = _onepole(_sos(w[4800:] / np.std(w[4800:]), low, "high", 1), high)
+    return w * np.exp(0.12 * g / np.std(g))
 
 
 def _firings(phase, deg):
@@ -152,10 +175,42 @@ def _firings(phase, deg):
     return np.interp(2 * (cyc + deg / 720), phase, np.arange(len(phase)))
 
 
+def _place(x, src, mic, near, rng, tail_db, shade_hz=None, body=()):
+    """x as heard at the microphone: straight, off the ground, along the bodywork, off the walls, and a short dense tail."""
+    m = 1 << 14
+    f, t = np.fft.rfftfreq(m, 1 / SR), np.arange(m) / SR
+    dull = lambda fc: 1 / (1 + 1j * f / fc)
+    h = np.zeros(len(f), complex)
+    for axis, pos, back in ((0, None, 1.0),) + WALLS:
+        s = np.array(src, float)
+        if pos is not None:
+            s[axis] = 2 * pos - s[axis]                                              # a mirror image behind the wall
+        for up in (1, -1):
+            r = np.linalg.norm(s * (1, 1, up) - mic)
+            g = back * near / r * np.exp(-1.2e-3 * r * (f / 4000) ** 1.6 - 2j * np.pi * f * r / 343.0)   # air takes the highs
+            g = g * (1 if up > 0 else 0.75 * dull(7000.0)) * (dull(3500.0) if pos is not None else 1 if shade_hz is None else dull(shade_hz))
+            h += g if pos is not None else g * (1 + sum(a * dull(9000.0) * np.exp(-2j * np.pi * f * more / 343.0) for more, a in body))
+    r = np.linalg.norm(np.array(src) - mic)
+    tail = sum(_sos(rng.standard_normal(m), band, "band", 1) * 10 ** ((tail_db + db) / 20) * np.exp(-6.9 * t / rt) / np.sqrt(rt / 13.8 * SR)
+               for band, rt, db in (([90.0, 600.0], 0.32, 0.0), ([600.0, 2500.0], 0.26, 0.0), ([2500.0, 8000.0], 0.16, -3.0)))
+    tail *= np.clip((t - r / 343.0 - 0.003) / 0.012, 0, 1) * np.clip((t[-1] - t) / 0.05, 0, 1) * near / max(near, 0.5 * r)
+    return signal.oaconvolve(x, np.fft.irfft(h, m) + tail)[:len(x)]
+
+
+def _record(y, peaks=1.6, lean=0.10):
+    """Microphone and recorder: what stands far above the running level is squeezed, and a push a little more than a pull."""
+    y = _sos(y, 28.0, "high", 2)
+    a = np.exp(-1 / (0.12 * SR))
+    run = lambda p: signal.lfilter([1 - a], [1, -a], p, zi=[a * np.mean(p[:SR // 4])])[0]
+    lev = peaks * np.sqrt(np.maximum(run(y ** 2), run(y[::-1] ** 2)[::-1]) + 1e-6 * np.mean(y ** 2) + 1e-20)
+    y = (np.tanh(y / lev + lean) - np.tanh(lean)) * lev
+    return _sos(_sos(y, 24.0, "high", 4), 9500.0, "low", 2)
+
+
 def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = "exhaust", seed: int = 0,
            fired: np.ndarray | None = None) -> np.ndarray:
     """Sound at the microphone for per-sample RPM and load (0 closed throttle .. 1 full)."""
-    build = np.random.default_rng(1000 + e.seed)               # the engine: its cylinders never quite match
+    build = np.random.default_rng(1000 + e.seed)               # the engine and its yard: cylinders never quite match
     rng = np.random.default_rng([e.seed, seed])                # the take
     n = len(rpm)
     fired = np.ones(n) if fired is None else fired
@@ -164,68 +219,84 @@ def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = 
     degs = e.firing_deg or tuple(720.0 * i / k for i in range(k))
     strength, late = 1 + 0.05 * build.standard_normal(k), 1.5 * build.standard_normal(k)
     shortest = min(e.header_m.values())
-    flow, tick = np.zeros(n + SR), np.zeros(n)
+    pace = float(np.mean(np.clip(rpm / e.redline_rpm, 0, 1.2) * (0.7 + 0.3 * load)))      # fast gas tears into smaller, brighter eddies
+    drift, sway = _wander(n, rng, 50e-6 * SR, 1.2), 1 + _wander(n, rng, 0.015, 1.5)
+    flow, tick, stir = np.zeros(n + SR), np.zeros(n), []
     for i, (cyl, deg) in enumerate(zip(e.firing_order, degs)):
         at = _firings(phase, (deg + EVO_DEG) % 720.0)
         ix = np.clip(at.astype(int), 0, n - 1)
         r, ld, burns = np.maximum(rpm[ix], 60.0), load[ix], fired[ix]
-        slack = np.where(ld < 0.05, 0.13, 0.03 + 0.09 * np.exp(-ld / 0.15))          # closed throttle and idle burn unevenly
-        amp = strength[i] * (1 + slack * rng.standard_normal(len(at))) * (0.18 + 0.82 * ld ** 0.75) * (0.10 + 0.90 * burns)
+        slack = np.where(ld < 0.05, 0.09, 0.07 + 0.2 * np.exp(-ld / 0.15))           # closed throttle and idle burn unevenly
+        u = rng.standard_normal((6, len(at)))                                        # every combustion is its own
+        mood = [_wander(n, rng, d, 1.2, at) for d in (0.04, 80e-6 * SR, 0.25)]       # and each cylinder drifts: strength, timing, front
+        mix = signal.lfilter([0.8], [1, -0.6], u[0])                                 # a lean cycle lingers into the next
+        amp = strength[i] * np.clip(1 + slack * mix, 0.1, 2.0) * (1 + mood[0]) * sway[ix]
+        amp = amp * (0.18 + 0.82 * ld ** 0.75) * (0.10 + 0.90 * burns) * (0.6 + 0.8 * r / e.redline_rpm)
         c = 540.0 + 110.0 * ld                                                       # hotter gas under load is faster
         extra = e.header_m[cyl] - shortest
-        start = at + e.header_m[cyl] / c * SR + (late[i] + 6 * slack * rng.standard_normal(len(at))) / 360 * 60 / r * SR
+        start = at + (e.header_m[cyl] / c + (late[i] + 1.5 * slack * u[1]) / 6 / r + 20e-6 * u[2]) * SR + mood[1] + drift[ix]
         gain = 10 ** (-e.header_loss_db_per_m * extra / 20)
-        steep = np.clip(r / 2000, 0.4, 4.0) ** (0.5 + 0.9 * ld)                      # more flow, steeper fronts
-        rise = (0.60 - 0.36 * ld ** 0.5) / steep * (1 + 1.3 * extra) * 1e-3 * SR      # a long pipe rounds them off
-        decay = (0.0011 + 0.55 * 60 / r * 40 / 360) * SR
+        steep = np.clip(r / 2000, 0.4, 4.0) ** (0.4 + 0.5 * ld)                      # more flow, steeper fronts
+        rise = (0.63 - 0.38 * ld ** 0.5) / steep * (1 + 1.3 * extra) * 1e-3 * SR * np.exp(0.3 * u[3] + mood[2])      # a long pipe rounds them off
+        decay = (0.0011 + 0.55 * 60 / r * 40 / 360) * SR * np.exp(0.12 * u[4])
         hump = 60 / r * 170 / 360 * SR
-        for s, a, up, down, h in zip(start, amp * gain, rise, decay, hump):
-            j = int(np.ceil(s))
+        for s, a, up, down, h, w in zip(start, amp * gain, rise, decay, hump, 0.30 * np.exp(0.2 * u[5])):
+            j = max(int(np.ceil(s)), 0)
             m = int(min(max(9 * down, 1.2 * h), len(flow) - j))
             if m <= 0:
                 continue
-            t = np.arange(j, j + m) - s
-            y = (1 - np.exp(-t / up)) * np.exp(-t / down) + 0.30 * np.sin(np.pi * np.clip(t / h, 0, 1)) ** 2
+            t = np.maximum(np.arange(j, j + m) - s, 0.0)
+            y = (1 - np.exp(-t / up)) * np.exp(-t / down) + w * np.sin(np.pi * np.clip(t / h, 0, 1)) ** 2
             flow[j:j + m] += a * y
-        np.add.at(tick, ix, 0.5 + 0.5 * ld)
+        stir += zip(start, rng.standard_normal(len(at)))
+        for shift, g in ((0, 1.0), (230, 0.6), (360, 0.8)):                          # exhaust valve, intake valve, seats
+            a = _firings(phase, (deg + EVO_DEG + shift) % 720.0)
+            ia = np.clip((a + 35e-6 * SR * rng.standard_normal(len(a))).astype(int), 0, n - 1)
+            np.add.at(tick, ia, g * np.exp(0.3 * rng.standard_normal(len(a))))
     flow = flow[:n]
     speed = np.clip(rpm / e.redline_rpm, 0, 1.2)
-    gust = flow / (np.percentile(flow, 99.5) + 1e-9)
-    hiss = _onepole(_sos(rng.standard_normal(n), [350.0, 9000.0], "band"), 3500.0)
+    s, w = np.array(sorted(stir) or [(0.0, 0.0)]).T                                  # each pulse stirs the gas in its own way
+    gust = np.clip(flow / (np.percentile(flow, 99.5) + 1e-9), 0, 1.5) * np.exp(0.3 * np.interp(np.arange(n), s, w) - 0.045)
     x = flow - _onepole(flow, 12.0)
-    if e.turbo:                                                                      # the turbine rounds the pulses and adds hiss
+    if e.turbo:                                                                      # the turbine rounds the pulses
         x = 0.6 * _onepole(x, 1800.0) + 0.4 * x
     peak = np.percentile(np.abs(x), 99.5) + 1e-9
-    x = x + peak * hiss * np.clip(gust, 0, 1.5) ** 1.5 * (0.05 + 0.24 * load) * (0.14 + 1.4 * speed ** 2)
+    x = x + peak * _eddies(n, rng, 80.0, 350.0 + 500.0 * pace) * gust * (0.18 + 0.38 * load + 0.5 * fired * (1 - load) * np.exp(-(rpm / 1000) ** 3)) * (0.5 + 0.5 * speed)
     drive = e.rasp * (0.25 + 0.75 * load)
     x = x + drive * 0.45 * peak * np.tanh(1.5 * x / peak) ** 2 * (x > 0)             # steepening of strong pulses
     c = 430.0 + 90.0 * float(np.mean(load))
-    x = _pipe(x, e.exhaust_m, c, 0.42 - 0.12 * e.muffler, 420.0)
-    x = _pipe(x, 0.55 + 0.25 * e.muffler, c, 0.25, 1500.0)                           # tail section behind the muffler
-    x = _absorb(_scatter(x), 750.0, 0.6, -13.0 * e.muffler)
-    soft = _onepole(x, 2600.0)
-    x = (1 - e.muffler) * x + e.muffler * soft
-    out = 0.10 * x + (x - _onepole(x, 1100.0))                                        # an open tip radiates highs better than lows
-    ground, gear_db = MIC[position]
-    if ground:
-        out = _onepole(out, 7000.0)
-        d = int(0.0021 * SR)
-        out[d:] += ground * _onepole(out[:-d], 3500.0)
-    if gear_db > -90 and position != "exhaust":
-        gear = _sos(tick, [1200.0, 6500.0], "band") + 0.02 * _sos(rng.standard_normal(n), [800.0, 6000.0], "band") * (0.3 + speed)
-        out = out + 10 ** (gear_db / 20) * gear / (np.std(gear) + 1e-12) * np.std(out) * 1.0
-    return _sos(out, 24.0, "high", 4)
+    x = _pipe(x, e.exhaust_m, c, 0.28 - 0.12 * e.muffler, 420.0)
+    hz = np.geomspace(280.0, 1400.0, 7) * (1 + 0.08 * build.standard_normal(7))
+    shell = _modes(x, hz, 7.0, build.choice([-1, 1], 7) * (300.0 / hz) ** 0.5)       # the muffler's skin, before its packing
+    x = _absorb(0.25 * x + _scatter(x), 750.0, 0.6, -6.0 * e.muffler)
+    x = (1 - e.muffler) * x + e.muffler * _onepole(x, 2600.0)
+    push = _onepole(gust, 120.0) * (0.16 + 0.04 * load) * (0.25 + 0.75 * speed)      # the muffler evens the outflow
+
+    mic, side = np.array(MIC[position]), np.linspace(-0.55, 0.55, int(e.outlets)) if e.outlets > 1 else np.array([0.3])
+    near = min(np.linalg.norm((0.0, w, 0.32) - mic) for w in side)
+    out = np.zeros(n)
+    for i, w in enumerate(side):
+        y = (x * (1 + _wander(n, rng, 0.06)) + peak * push * _eddies(n, rng, 60.0, 1000.0 + 2300.0 * pace)) / np.sqrt(len(side))
+        y = _pipe(y, (0.55 + 0.25 * e.muffler) * (1 + 0.16 * i), c, 0.3, 1500.0)     # tail section behind the muffler
+        y = 0.07 * y + (y - _onepole(y, 1100.0))                                     # an open tip radiates highs better than lows
+        out += _place(y, (0.0, w, 0.32), mic, near, build, -12.0, None, BODY)
+    out += 0.10 * _place(shell, AT["shell"], mic, near, build, -10.0, 1500.0)
+    hidden = 1.0 if position == "exhaust" else 0.5                                  # seen from the side the bodywork covers the engine bay
+    gear = _scatter(tick) + 0.02 * (0.3 + speed) * rng.standard_normal(n)
+    gear = _modes(gear, build.uniform(700.0, 5500.0, 9), 5.0, build.uniform(0.4, 1.0, 9)) * (0.2 + 0.8 * load) * (0.6 + 0.7 * speed)
+    out += 0.12 * hidden * _place(gear, AT["block"], mic, near, build, -4.0, 2500.0)
+    draw = _eddies(n, rng, 300.0, 5000.0) * (0.1 + load) * speed
+    out += (0.034 if e.turbo else 0.017) * hidden * _place(draw, AT["intake"], mic, near, build, -4.0, 3000.0)
+    return _record(out)
 
 
 def steady(e: VirtualEngine, rpm: float, ld: float, position: str, seed: int, seconds: float) -> np.ndarray:
     n = int((seconds + 0.5) * SR)
-    rng = np.random.default_rng([e.seed, seed, 7])
-    wob = _wander(n, rng, 0.006 if rpm <= e.idle_rpm else 0.0015)
-    return render(e, rpm * (1 + wob), np.full(n, ld), position, seed)[SR // 2:]
+    return render(e, np.full(n, float(rpm)), np.full(n, float(ld)), position, seed)[SR // 2:]
 
 
 def cold_start(e: VirtualEngine, position: str = "exhaust") -> tuple:
-    """(sound, seconds at which it fires, the RPM it settles at)."""
+    """(sound, [[seconds, RPM], ...] from the moment it fires)."""
     rng = np.random.default_rng([e.seed, 99])
     lead, crank, run = int(0.6 * SR), int(0.95 * SR), int(8.5 * SR)
     t = np.arange(run) / SR
@@ -241,13 +312,11 @@ def cold_start(e: VirtualEngine, position: str = "exhaust") -> tuple:
     mesh = 2 * np.pi * np.cumsum(np.concatenate([np.zeros(lead), rc, 190.0 * (1 + 0.9 * np.minimum(t, 0.3))]) / 60 * 125) / SR
     whirr = sum(a * np.sin(m * mesh + m) for m, a in ((1, 1.0), (2, 0.7), (3, 0.35), (5, 0.2)))
     whirr = _sos(whirr * (0.75 + 0.25 * np.sin(2 * np.pi * comp * np.arange(len(rpm)) / SR)) + 0.8 * rng.standard_normal(len(rpm)), [250.0, 5000.0], "band")
-    return y + 0.35 * np.std(y[-3 * SR:]) * whirr / (np.std(whirr) + 1e-12) * cr, (lead + crank) / SR, e.idle_rpm
+    return y + 0.35 * np.std(y[-3 * SR:]) * whirr / (np.std(whirr) + 1e-12) * cr, [[round(i / SR, 3), round(float(rpm[i]), 1)] for i in range(lead + crank, len(rpm), SR // 20)]
 
 
-def _clip(name, position, kind, seconds, rpm):
-    at = [[round(0.05 + 0.1 * i, 2), round(rpm)] for i in range(int(seconds * 10))]      # close enough to leave the tracker no choice of order
-    return (f"  - {{file: raw/{name}, position: {position}, kind: {kind}, rpm_hint: {{min: {0.9 * rpm:.0f}, max: {1.1 * rpm:.0f}}}, "
-            f"anchors: {at}, guide: true, checked: true, notes: \"simulated, RPM exact by construction\"}}\n")
+def _clip(name, position, kind, anchors):
+    return f"  - {{file: raw/{name}, position: {position}, kind: {kind}, anchors: {anchors}, exact: true, notes: \"simulated\"}}\n"
 
 
 def simulate(car_dir: Path) -> Path:
@@ -265,20 +334,21 @@ def simulate(car_dir: Path) -> Path:
                                                       (("on", 1.0, "pull"), ("off", 0.0, "coast")) for r in e.rpms]
         for i, (tag, r, ld, kind) in enumerate(jobs):
             name = f"sim_{pos}_{tag}.flac"
-            takes.append((name, steady(e, r, ld, pos, i, e.seconds)))
-            clips += _clip(name, pos, kind, e.seconds, r)
-    y, fire, idle = cold_start(e, main)
+            takes.append((name, (r, ld, pos, i)))
+            clips += _clip(name, pos, kind, [[0, r], [e.seconds, r]])
+    with ThreadPoolExecutor(4) as pool:
+        takes = list(pool.map(lambda job: (job[0], steady(e, *job[1], e.seconds)), takes))
+    y, curve = cold_start(e, main)
     takes.append((f"sim_{main}_start.flac", y))
-    clips += (f"  - {{file: raw/sim_{main}_start.flac, position: {main}, kind: cold_start, anchors: [[{len(y) / SR - 1.5:.1f}, {idle:.0f}]], "
-              "notes: \"simulated\"}\n")
+    clips += _clip(f"sim_{main}_start.flac", main, "cold_start", curve)
     peak = max(np.abs(y).max() for _, y in takes)              # one gain for all, so levels stay as rendered
     for name, y in takes:
         sf.write(raw / name, y * 0.89 / peak, SR, subtype="PCM_24")
-    path = car_dir / "car.yaml"
+    path, shortest = car_dir / "car.yaml", min(4.0, e.seconds / 2)      # what never repeats in the takes must not come round too soon in the loops
     path.write_text(
         "# Written by `carsynth simulate` from virtual.yaml; change that file, not this one.\n"
         f"car:\n  name: {json.dumps(str(e.name), ensure_ascii=False)}\n  slug: {json.dumps(str(e.slug))}\nengine:\n  layout: {e.layout}\n  cylinders: {len(e.firing_order)}\n"
         f"  idle_rpm: {e.idle_rpm:.0f}\n  redline_rpm: {e.redline_rpm:.0f}\nclips:\n{clips}"
-        f"output:\n  rpms: {[int(r) for r in e.rpms]}\n  loads: [\"on\", \"off\"]\n  loop_seconds: [2.0, 4.0]\n  level: equal\n"
+        f"output:\n  rpms: {[int(r) for r in e.rpms]}\n  loads: [\"on\", \"off\"]\n  loop_seconds: [{shortest:g}, {shortest + 1:g}]\n  level: equal\n"
         f"derive:\n  - {{position: interior, from: {main}, method: preset}}\n")
     return path

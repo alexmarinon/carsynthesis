@@ -105,6 +105,7 @@ class Clip:
     layer: str = ""             # clips of a second voice, blended under the first (output.layers)
     setup: str = ""             # clips recorded alike (microphone, place, level); without it: those of one file
     shared: bool = False        # the file holds other clips as well; `trim` says which part of it this one is
+    exact: bool = False         # the anchors are the RPM itself, known to the revolution: nothing is tracked
 
     @property
     def id(self) -> str:
@@ -291,7 +292,7 @@ def _load(path: Path) -> Manifest:
     clips = []
     for i, c in enumerate(_require(raw, "clips", "car.yaml")):
         where = f"clips[{i}]"
-        _known(c, ("file", "position", "kind", "notes", "trim", "rpm_hint", "anchors", "guide", "setup", "layer", "use", "checked"), where)
+        _known(c, ("file", "position", "kind", "notes", "trim", "rpm_hint", "anchors", "guide", "exact", "setup", "layer", "use", "checked"), where)
         pos, kind = str(_require(c, "position", where)), str(_require(c, "kind", where))
         if pos not in POSITIONS:
             raise ManifestError(f"{where}: position '{pos}' not in {POSITIONS}")
@@ -319,14 +320,16 @@ def _load(path: Path) -> Manifest:
                                 "the file, not of the trimmed part")
         if not isinstance(c.get("setup"), (str, int, float, type(None))) or isinstance(c.get("setup"), bool) or c.get("setup") == "":
             raise ManifestError(f"{where}: setup is a name for clips recorded alike, e.g. setup: phone at the kerb")
-        for key in ("use", "checked", "guide"):
+        for key in ("use", "checked", "guide", "exact"):
             if not isinstance(c.get(key, True), bool):
                 raise ManifestError(f"{where}: {key} must be true or false")
         if c.get("guide") and not anchors:
             raise ManifestError(f"{where}: guide: true needs anchors; they are the RPM curve the track follows")
+        if c.get("exact") and (len({t for t, _ in anchors}) < 2 or c.get("guide")):
+            raise ManifestError(f"{where}: exact: true needs two or more anchors at different times and no guide; the RPM runs straight from one to the next")
         clip = Clip(str(_require(c, "file", where)), pos, kind, str(c.get("notes", "")), trim, lo, hi,
                     anchors, bool(c.get("use", True)), bool(c.get("checked", False)), bool(c.get("guide", False)),
-                    str(c.get("layer") or ""), "" if c.get("setup") is None else str(c["setup"]))
+                    str(c.get("layer") or ""), "" if c.get("setup") is None else str(c["setup"]), exact=bool(c.get("exact", False)))
         if not (path.parent / clip.file).exists():
             raise ManifestError(f"{where}: file not found: {clip.file}")
         clips.append(clip)

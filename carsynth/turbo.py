@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
+from scipy import signal
 
 from . import __version__
 from .manifest import ManifestError
@@ -93,52 +94,69 @@ def spool_loop(t: Turbo, krpm: float, index: int) -> tuple:
     return y * x ** 2, hz * 60, n / SR                # the sound of a compressor grows steeply with its speed
 
 
+def _duct(x, hz=(230.0, 610.0, 1020.0, 1480.0, 1950.0, 2710.0, 3600.0), rng=None):
+    """What the intake pipe and airbox make of a sound: its own few resonances, and the space under the bonnet."""
+    y = 0.35 * x
+    for i, f in enumerate(hz):
+        f = f * (1 + 0.03 * rng.standard_normal())
+        r = np.exp(-np.pi * (45 + 0.09 * f) / SR)
+        y = y + 0.9 / (1 + 0.25 * i) * signal.lfilter([1 - r, 0, r - 1], [1, -2 * r * np.cos(2 * np.pi * f / SR), r * r], x) * 6
+    m = int(0.045 * SR)
+    room = rng.standard_normal(m) * np.exp(-np.arange(m) / (0.009 * SR)) * (rng.random(m) < 0.06)
+    room[:int(0.0012 * SR)] = 0
+    return y + 0.5 * signal.fftconvolve(y, room / np.sqrt(np.sum(room ** 2)))[:len(y)]
+
+
+def _shaft(t, s, share, fade, rng):
+    """The wheel running down: a thin, unsteady whistle."""
+    w = np.interp(s, np.linspace(0, s[-1], 60), rng.standard_normal(60))
+    f = share * t.max_krpm * 1000 / 60 * np.exp(-s / fade) * (1 + 0.012 * w)
+    return np.sin(2 * np.pi * np.cumsum(f) / SR) * (1 + 0.35 * np.interp(s, np.linspace(0, s[-1], 90), rng.standard_normal(90)))
+
+
 def blow_off(t: Turbo) -> np.ndarray:
     """The valve opens: a burst of air whose pitch falls as the pressure goes, with the whistle running down under it."""
     rng = np.random.default_rng([t.seed, 100])
     n = int(1.1 * SR)
     s = np.arange(n) / SR
     left = np.exp(-s / 0.20)
-    y = np.zeros(n)
     hop, size = 256, 1024
     win = np.hanning(size + 1)[:-1]
     white = rng.standard_normal(n + 2 * size)
-    f = np.fft.rfftfreq(size, 1 / SR)
+    f = np.maximum(np.fft.rfftfreq(size, 1 / SR), 1)
     out = np.zeros(n + 2 * size)
     for i in range(0, n + size, hop):
         p = left[min(i, n - 1)]
-        g = _band(np.maximum(f, 1), 1500 + 3800 * p, 0.75) + 0.35 * _band(np.maximum(f, 1), 6500 + 2500 * p, 0.5)
+        g = _band(f, 1300 + 3600 * p, 0.95) + 0.35 * _band(f, 6500 + 2500 * p, 0.6) + 0.25 * _band(f, 420, 0.8)
         out[i:i + size] += win * np.fft.irfft(np.fft.rfft(white[i:i + size]) * g, size)
-    air = out[size // 2:size // 2 + n]
-    env = (1 - np.exp(-s / 0.004)) * (left + 0.25 * np.exp(-s / 0.45)) * (1 + 0.25 * np.sin(2 * np.pi * 31 * s) * np.exp(-s / 0.12))
-    y = air / np.std(air[:SR // 4]) * env
-    fall = 0.72 * t.max_krpm * 1000 / 60 * np.exp(-s / 1.1)
-    y += 0.30 * np.sin(2 * np.pi * np.cumsum(fall) / SR) * np.exp(-s / 0.30) * (1 - np.exp(-s / 0.01))
+    air = _duct(out[size // 2:size // 2 + n], rng=rng)
+    rough = np.interp(s, np.arange(0, 1.2, 0.007), rng.standard_normal(len(np.arange(0, 1.2, 0.007))))
+    env = (1 - np.exp(-s / 0.005)) * (left + 0.22 * np.exp(-s / 0.45)) * (1 + 0.22 * rough)
+    y = air / np.std(air[:SR // 4]) * env + 0.07 * _shaft(t, s, 0.72, 1.1, rng) * np.exp(-s / 0.30) * (1 - np.exp(-s / 0.01))
     return _ends(y)
 
 
 def flutter(t: Turbo) -> np.ndarray:
-    """Throttle shut with nowhere for the air to go: the compressor surges, a row of chirps that slows down and dies."""
+    """Throttle shut with nowhere for the air to go: it slams back through the wheel, a row of chuffs that slows and dies."""
     rng = np.random.default_rng([t.seed, 101])
     n = int(1.25 * SR)
     s = np.arange(n) / SR
     y = np.zeros(n)
-    at, gap, k = 0.012, 0.042, 0
-    while at < 0.95:
-        m = int(0.075 * SR)
-        i = int(at * SR)
+    at, gap, k = 0.012, 0.043, 0
+    while at < 0.98:
+        i, m = int(at * SR), int(0.09 * SR)
         u = np.arange(min(m, n - i)) / SR
-        lvl = np.exp(-at / 0.36) * (1 + 0.12 * rng.standard_normal()) * (0.7 if k == 0 else 1.0)
-        f0 = (2300 - 900 * at) * (1 + 0.05 * rng.standard_normal())
-        env = (1 - np.exp(-u / 0.002)) * np.exp(-u / 0.014)
-        chirp = np.sin(2 * np.pi * np.cumsum(f0 * (1 + 0.5 * np.exp(-u / 0.006))) / SR)
-        puff = _noise(m, rng, lambda f: _band(f, 1.15 * f0, 0.6) + 0.35 * _band(f, 380.0, 0.5))[:len(u)]
-        y[i:i + len(u)] += lvl * env * (0.45 * chirp + 1.0 * puff)
-        at += gap * (1 + 0.04 * rng.standard_normal())
+        lvl = np.exp(-at / 0.38) * (1 + 0.16 * rng.standard_normal()) * (0.7 if k == 0 else 1.0)
+        f0 = (2100 - 800 * at) * (1 + 0.10 * rng.standard_normal())
+        hard = _noise(m, rng, lambda f: _band(f, f0, 0.8) + 0.30 * _band(f, 2.6 * f0, 0.6))[:len(u)]
+        soft = _noise(m, rng, lambda f: _band(f, 0.45 * f0, 0.9) + 0.5 * _band(f, 190.0, 0.6))[:len(u)]
+        rise = 0.0015 + 0.002 * rng.random()
+        y[i:i + len(u)] += lvl * ((1 - np.exp(-u / rise)) * (hard * np.exp(-u / 0.010) + 0.6 * soft * np.exp(-u / (0.020 + 0.008 * rng.random()))))
+        at += gap * (1 + 0.07 * rng.standard_normal())
         gap *= 1.055
         k += 1
-    fall = 0.8 * t.max_krpm * 1000 / 60 * np.exp(-s / 0.9)
-    y += 0.10 * np.sin(2 * np.pi * np.cumsum(fall) / SR) * np.exp(-s / 0.4) * (1 - np.exp(-s / 0.01))
+    y = _duct(y, rng=rng)
+    y = y / np.abs(y).max() + 0.012 * _shaft(t, s, 0.8, 0.9, rng) * np.exp(-s / 0.4) * (1 - np.exp(-s / 0.01))
     return _ends(y)
 
 

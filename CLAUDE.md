@@ -108,6 +108,9 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    checks of the engine order apply to a guided clip, so it is held in doubt until it is `checked`, and
    what the guide rests on belongs in the clip's `notes`.
 
+   `exact: true` skips the tracker: the RPM runs straight from anchor to anchor and counts as certain. It is for clips
+   whose RPM is known at every moment (`carsynth simulate` writes them), never for one read off a spectrum or remembered.
+
 3. **Check the tracking before building anything.**
 
    ```bash
@@ -226,6 +229,10 @@ relative header lengths decide its character. Say plainly to the user that the s
 technically sound, not true to the car; offer to replace or blend it (`layer`) once they have recordings. `raw/` is
 rendered, so it is not committed. Turbo sounds are not part of a car: `carsynth turbo turbos/<slug>` makes them
 from `turbo.yaml`.
+
+When `virtual.py` changes, measure before listening is asked of anyone: energy that repeats every cycle against energy
+that does not, likeness of neighbouring cycles and the third-octave shape, beside the same figures of recorded exhausts
+(`tests/test_virtual.py` holds the ranges). Too much repetition sounds like a chip, too little like wind.
 
 ## Rules
 
