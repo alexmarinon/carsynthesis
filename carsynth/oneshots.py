@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy import ndimage
 
 PRE_ROLL_S = 0.08
 SETTLE_WINDOW_S = 1.0
@@ -10,8 +9,6 @@ SETTLE_RATE = 0.05
 MAX_AFTER_FIRE_S = 9.0
 FADE_S = 0.6
 QUIET_GAP_S = 0.4
-RIDE_S = 0.25                 # a start is turned down around its peaks over this time,
-RIDE_DB = 6.0                 # by at most this much
 
 
 def _frame_db(y: np.ndarray, sr: int, hop: int) -> np.ndarray:
@@ -57,6 +54,10 @@ def extract_start(y: np.ndarray, sr: int, times: np.ndarray, rpm: np.ndarray, so
             end_s = min(end_s, float(times[i + w]) + FADE_S)
             break
     with np.errstate(invalid="ignore"):
+        if idle_rpm:                                              # an engine that catches slowly revs up later: look after that
+            soon = np.where(run & (times <= fire_s + MAX_AFTER_FIRE_S), rpm, 0.0)
+            if soon.max() > idle_rpm * (1.0 + SETTLE_RATE):
+                start_i = max(start_i, int(np.argmax(soon)))
         near = np.flatnonzero(rpm[start_i:] <= idle_rpm * (1.0 + SETTLE_RATE)) if idle_rpm else []
     if len(near) and times[start_i + near[0]] < fire_s + MAX_AFTER_FIRE_S:
         end_s = float(times[start_i + near[0]]) + 0.5 * FADE_S
@@ -70,15 +71,6 @@ def extract_start(y: np.ndarray, sr: int, times: np.ndarray, rpm: np.ndarray, so
     audio[-nf:] *= np.cos(np.linspace(0, np.pi / 2, nf)) ** 2
     nin = min(int(0.01 * sr), len(audio) // 4)
     audio[:nin] *= np.linspace(0, 1, nin)
-    settled = y[max(a, b - int((FADE_S + SETTLE_WINDOW_S) * sr)): b - nf]
+    settled = y[b - nf:b]                                         # where the idle loop takes over
     return {"audio": audio, "onset_s": onset_s, "fire_s": fire_s, "end_s": end_s,
             "settled_rms_db": float(10 * np.log10(np.mean(settled.astype(np.float64) ** 2) + 1e-18))}
-
-
-def ride(audio: np.ndarray, sr: int, gain: float, limit: float) -> np.ndarray:
-    """The gain with which a start ends at the level of its idle loop, eased around the peaks that would pass `limit` (by up
-    to RIDE_DB; what is still over after that lowers the whole)."""
-    span = 2 * int(0.5 * RIDE_S * sr) + 1
-    top = ndimage.maximum_filter1d(np.abs(audio), span, mode="nearest")
-    gain = min(gain, limit * 10 ** (RIDE_DB / 20.0) / max(float(top.max()), 1e-9))
-    return ndimage.uniform_filter1d(np.minimum(gain, limit / np.maximum(top, 1e-9)), span, mode="nearest")

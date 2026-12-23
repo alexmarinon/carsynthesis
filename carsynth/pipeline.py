@@ -30,6 +30,8 @@ MIN_CONF = 0.3
 MIN_COVERAGE_S = 0.12
 PHASE_HARMONICS = 48
 PHASE_GRID = 4096
+PHASE_REACH = np.pi / 4       # neighbouring loops may differ by this much in the phase of an engine order
+HEADROOM_DB = 6.0             # by at most this the loops are turned down so that the engine start fits above its idle
 STEP_HARMONICS = 16           # harmonics of the engine cycle (order 8 of a four-stroke) that blended voices bring into phase
 JUMP_LOG = 0.25
 HINT_SLACK = 0.07             # octaves a track may leave rpm_hint by, as in the tracker's own range cost
@@ -519,13 +521,18 @@ def in_step(main: Loop, under: Loop) -> np.ndarray:
     """The sound of `under`, turned to where its engine cycle lines up best with that of `main`, and the lines of its first
     engine orders turned into phase with the other's: two voices whose orders meet at random lose some of them and sound
     hollow. What swings around a line from cycle to cycle turns with it."""
-    a = cycle_harmonics(main.audio, main.n_cycles)
-    phi = phase_offset_cycles(a, cycle_harmonics(under.audio, under.n_cycles))
-    y = np.roll(under.audio, int(round(phi * len(under.audio) / under.n_cycles)))
-    turn = np.append(1.0, a[:STEP_HARMONICS] * np.conj(cycle_harmonics(y, under.n_cycles, STEP_HARMONICS)))
-    turn = np.append(turn / np.maximum(np.abs(turn), 1e-30), 1.0)
+    return in_phase(cycle_harmonics(main.audio, main.n_cycles), under.audio, under.n_cycles)
+
+
+def in_phase(ref: np.ndarray, audio: np.ndarray, n_cycles: int, reach: float = 0.0) -> np.ndarray:
+    """A loop shifted to where its engine cycle lines up best with `ref` (cycle_harmonics of another), and its first engine
+    orders then turned to within `reach` (radians) of the phase they have there."""
+    phi = phase_offset_cycles(ref, cycle_harmonics(audio, n_cycles))
+    y = np.roll(audio, int(round(phi * len(audio) / n_cycles)))
+    off = np.angle(ref[:STEP_HARMONICS] * np.conj(cycle_harmonics(y, n_cycles, STEP_HARMONICS)))
+    turn = np.concatenate([[1.0], np.exp(1j * (off - np.clip(off, -reach, reach))), [1.0]])
     spec = np.fft.rfft(y)
-    near = np.minimum(np.rint(np.arange(len(spec)) / under.n_cycles).astype(int), STEP_HARMONICS + 1)
+    near = np.minimum(np.rint(np.arange(len(spec)) / n_cycles).astype(int), STEP_HARMONICS + 1)
     return np.fft.irfft(spec * turn[near], len(y))
 
 
@@ -562,9 +569,13 @@ def build_layers(man: Manifest, pos: str, tracked: list, idle: float, targets: l
                      default=own): own for own in position_idles(man, clips, idle)} if any(t.clip.kind == "idle" for t in clips) else None
         under, more = build_position(man, pos, clips, idle, targets, {k: main[i].n_cycles for k, i in have.items()}, idles)
         notes += [n for n in more if n not in notes]
+        both = [(lp, main[have[lp.load, lp.rpm]]) for lp in under if (lp.load, lp.rpm) in have]
         for lp in under:
             i = have.get((lp.load, lp.rpm))
-            if i is None:
+            if i is None:                             # it goes on at the level the main voice has where both sound last
+                if both:
+                    a, b = min(both, key=lambda p: (p[0].load != lp.load, abs(np.log(p[0].rpm / lp.rpm))))
+                    lp.audio = lp.audio * float(np.sqrt(np.mean(b.audio ** 2) / max(np.mean(a.audio ** 2), 1e-18)))
                 main.append(lp)
             elif lp.n_cycles == main[i].n_cycles:
                 main[i] = blend(main[i], lp, layer_level(man.output.layers[layer], lp.rpm))
@@ -770,7 +781,8 @@ def align_phases(loops: list) -> None:
     """Rotate every loop of a position so all start at the same point of the engine cycle.
 
     Game engines advance all loops through the cycle at the same rate, so loops that start in phase stay in
-    phase and crossfade without comb filtering. Rotating a seamless loop is lossless.
+    phase and crossfade without comb filtering. Rotating a seamless loop is lossless. One shift cannot suit every engine
+    order, so the lines of the first ones are then turned near those of the neighbour: none cancels halfway between two loops.
     """
     for pos in {lp.position for lp in loops}:
         mine = sorted((lp for lp in loops if lp.position == pos), key=lambda lp: (lp.rpm, lp.load != "any", lp.load != "on"))
@@ -783,17 +795,18 @@ def align_phases(loops: list) -> None:
                 prev = last.get(lp.load) or last.get("on") or last.get("any") or last.get("off")
                 ref = prev[1] if prev else None
             if ref is not None:
-                phi = phase_offset_cycles(ref, cycle_harmonics(lp.audio, lp.n_cycles))
-                shift = int(round(phi * len(lp.audio) / lp.n_cycles))
-                lp.audio = np.roll(lp.audio, shift)
+                same = lp.load == "off" and last.get("on") is not None and last["on"][0] == lp.rpm
+                lp.audio = in_phase(ref, lp.audio, lp.n_cycles, 0.0 if same else PHASE_REACH)
             last[lp.load] = (lp.rpm, cycle_harmonics(lp.audio, lp.n_cycles))
             if lp.load == "any":
                 last["on"] = last["off"] = last["any"]
 
 
 def extract_oneshots(man: Manifest, tracked: list, loops: list, sounding: list = ()) -> list:
-    """Engine-start samples, level-matched to the idle loop of the same position when there is one. `sounding` holds
-    the clips with the tone the loops were built from, when it differs from the recordings'."""
+    """Engine-start samples that end at the level of the idle loop of their position, when there is one. An engine that
+    catches is far louder than its idle, so the loops are turned down (all alike) as far as its peaks need, up to
+    HEADROOM_DB; what is over after that lowers the start itself. `sounding` holds the clips with the tone the loops were
+    built from, when it differs from the recordings'."""
     sound = {t.clip.id: t.y for t in sounding}
     out = []
     limit = 10 ** (man.output.peak_dbfs / 20.0)
@@ -809,12 +822,21 @@ def extract_oneshots(man: Manifest, tracked: list, loops: list, sounding: list =
         gain, vs_idle = limit / max(float(np.abs(audio).max()), 1e-9), None
         if idle is not None:
             idle_db = 10 * np.log10(np.mean(idle.audio ** 2) + 1e-18)
-            gain = oneshots.ride(audio, SR, 10 ** ((idle_db - cut["settled_rms_db"]) / 20.0), limit)
-            settled = -min(len(audio), int(SR * (oneshots.FADE_S + 0.5 * oneshots.SETTLE_WINDOW_S)))
-            vs_idle = float(cut["settled_rms_db"] + 20 * np.log10(gain[settled]) - idle_db)
+            gain, vs_idle = 10 ** ((idle_db - cut["settled_rms_db"]) / 20.0), 0.0
         n = sum(1 for o in out if o.position == t.clip.position)
         out.append(OneShot(t.clip.position, "start" if n == 0 else f"start{n + 1}", audio * gain, t.clip.label, vs_idle_db=vs_idle))
         log(f"  {t.clip.position:11s} start    {len(audio) / SR:.2f} s  from {t.clip.label}")
+    tied = [o for o in out if o.vs_idle_db is not None]
+    room = min([1.0] + [limit / max(float(np.abs(o.audio).max()), 1e-9) for o in tied])
+    down = max(room, 10 ** (-HEADROOM_DB / 20.0))
+    if down < 1.0:
+        log(f"  loops turned down by {-20 * np.log10(down):.1f} dB to leave room for the engine start")
+        for lp in loops:
+            lp.audio = lp.audio * down
+            lp.gain_db += float(20 * np.log10(down))
+    for o in tied:
+        own = min(1.0, limit / max(float(np.abs(o.audio).max()) * down, 1e-9))
+        o.audio, o.vs_idle_db = o.audio * down * own, float(20 * np.log10(own))
     return out
 
 
@@ -1029,9 +1051,10 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
             align_phases(loops)
             apply_tones(man, loops)
             apply_levels(man, loops)
+        shots = extract_oneshots(man, tracked, loops, sounding)
+        if loops:
             grade_loops(man, loops)
             index = write_loops(man, loops, out_dir)
-        shots = extract_oneshots(man, tracked, loops, sounding)
         write_oneshots(man, shots, out_dir)
         index["oneshots"] = [{"file": "oneshots/" + o.file, "position": o.position, "name": o.name,
                               "seconds": len(o.audio) / SR, "source": o.source,

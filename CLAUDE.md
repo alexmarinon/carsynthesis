@@ -240,7 +240,10 @@ that does not, likeness of neighbouring cycles, the third-octave shape and bands
 (`tests/test_virtual.py` holds the ranges). Too much repetition sounds like a chip, too little like wind.
 Real cars are dark: at idle a turbo-back Subaru has only about a ten-thousandth of its energy above 1 kHz. Surplus treble is what the ear calls pixelated, and
 it shows first where no hum covers it: start-up, idle, low revs. Real cycles also drift: neighbours are more alike than cycles
-eight apart. A start cranks well below the idle in level and jumps by 8 dBA or more when it catches.
+eight apart. A start cranks well below the idle in level and jumps by 8 dBA or more when it catches; the starter heaves (its
+1 to 4 kHz swell by 7 to 11 dB with each compression), and treble comes with the first combustions, not with the cranking.
+At idle the loudest 5 ms of a cycle stand 5 to 10 dB(A) over the median: more is a knock. Peaks above 2 kHz stand at most
+about 8 dB over the usual one: more is a crackle. Try other engines too (1, 2, 6 and 12 cylinders, muffler 0 and 0.8).
 
 ## Rules
 

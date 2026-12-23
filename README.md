@@ -163,8 +163,8 @@ cars/<slug>/out/
 
 - Every loop holds a whole number of engine cycles at exactly its nominal RPM and loops from the last
   sample to the first. WAV loops also carry a `smpl` loop chunk and cue markers.
-- All loops of a position start at the same point of the engine cycle, so neighbouring loops crossfade
-  in a game engine without phasing.
+- All loops of a position start at the same point of the engine cycle, and the phases of their first engine orders are kept
+  within 45 degrees of the neighbouring loop, so neighbouring loops crossfade in a game engine without phasing or a hole in the bass.
 - `on` loops come from material where RPM was rising or held, `off` loops from falling RPM. Where one
   of the two is short near an RPM the builder fills in from the other and says how much.
 - With `rpms: auto`, loops sit on the `step` grid and at every RPM a `hold` recording sits at; a grid
@@ -174,11 +174,14 @@ cars/<slug>/out/
   level (one recording session, or `match_recordings`).
 - Clips with a `layer` make loops of their own, which are blended under the loops of the clips without one: same RPM,
   same number of engine cycles, their first engine orders brought into phase so that none cancels. A layer idles where the
-  main voice does. Where only one voice has a loop it stands alone. `cars/subaru_mesh` is an example: real recordings up to
+  main voice does. Where only one voice has a loop it stands alone,
+  at the level the main voice had where both last sound. `cars/subaru_mesh` is an example: real recordings up to
   4500 rpm, a simulated engine that fades in beneath them and carries on to the redline.
 - `variety`: a rev passes an RPM in a fraction of a second, so its loops are spliced from few engine cycles, and a short
   pattern that comes round is heard as a machine. This takes in more cycles, from a little further away, and strings them so
-  that each is followed by the one most like its real successor. The price is source material pitched further (more B grades).
+  that each is followed by the one most like its real successor. A cycle that holds a pop is left out: once in a recording it
+  is life, coming round it is a tick. The price is source material pitched further (more B grades). Over several recordings it
+  needs `match_recordings`, or cycles of different tone are strung together.
 - `tone: smooth` fits how every third-octave band moves over the RPM range and brings each loop most of the way to that
   fit, by a broad curve of at most 8 dB. For ladders built from several cars; one car recorded once does not need it.
 - With `match_recordings: true` the recordings of a position are compared where two of them cover the same RPM
@@ -190,9 +193,11 @@ cars/<slug>/out/
   material of the other throttle state, low tracking confidence, derived, or drawn from a recording
   whose RPM track was flagged and has not been marked `checked`).
 
-The start sample ends at idle: its fade lies where the engine comes down to the RPM of the idle loop, and its loudest peaks
-are eased by up to 6 dB so that the end can sit at the level of that loop. `level_vs_idle_db` in `loops.json` is its level there against the idle loop. Raise the sample by
-that much, or start the idle loop that much quieter, for a crossfade without a step.
+The start sample ends at idle: its fade lies where the engine comes down to the RPM of the idle loop, at the level of that
+loop. An engine that catches is far louder than its idle, and that jump is what makes a start, so it is not compressed: all
+loops of the car are turned down instead, alike and by up to 6 dB, as far as the peaks of the start need. What is over after
+that lowers the start sample; `level_vs_idle_db` in `loops.json` then says by how much. Raise the sample by that much, or start
+the idle loop that much quieter, for a crossfade without a step.
 
 ## A car without recordings
 

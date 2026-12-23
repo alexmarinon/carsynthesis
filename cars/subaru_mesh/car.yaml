@@ -420,7 +420,7 @@ output:
   tone: smooth
   variety: 1.5
   match_recordings: [wrx_exhaust.mp3, impreza_start.mp3]
-  layers: {sim: {850: -9, 1500: 0, 3000: 0, 4500: 6}}
+  layers: {sim: {850: -9, 1500: 0, 3000: 0, 4000: 3, 4500: 10}}
   eq: {700: 0, 1500: 3, 3000: 4, 5000: 1, 8000: -2}
 
 derive:

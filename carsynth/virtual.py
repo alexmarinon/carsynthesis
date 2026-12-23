@@ -182,7 +182,13 @@ def _eddies(n, rng, low, high):
     white = rng.standard_normal((2, n + 4800))
     w = signal.lfilter([0.049922, -0.095994, 0.050613, -0.004409], [1, -2.494956, 2.017266, -0.522189], white[0])
     g = _onepole(_onepole(white[1], 8.0), 160.0)[4800:]
-    w = _onepole(_sos(w[4800:] / np.std(w[4800:]), low, "high", 1), high)
+    w = _sos(w[4800:] / np.std(w[4800:]), low, "high", 1)
+    high = np.maximum(high, 40.0)
+    slow, fast = np.min(high), np.max(high)
+    if fast < 1.2 * slow:
+        w = _onepole(w, float(np.mean(high)))
+    else:                                                                            # the upper end moves with the flow
+        w = _onepole(w, slow) + np.log(high / slow) / np.log(fast / slow) * (_onepole(w, fast) - _onepole(w, slow))
     return w * np.exp(0.12 * g / np.std(g))
 
 
@@ -236,9 +242,9 @@ def _record(y, peaks=1.6, lean=0.10):
 
 
 def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = "exhaust", seed: int = 0,
-           fired: np.ndarray | None = None, held: bool = False) -> np.ndarray:
+           fired: np.ndarray | None = None, held: bool = False, fresh: np.ndarray | float = 0.0) -> np.ndarray:
     """Sound at the microphone for per-sample RPM and load (0 closed throttle .. 1 full); the crank hunts around that RPM
-    unless a brake has it `held`."""
+    unless a brake has it `held`. `fresh` (0 to 1): how much of the exhaust is still cold and empty, so that the gas hisses into it."""
     build = np.random.default_rng(1000 + e.seed)               # the engine and its yard: cylinders never quite match
     rng = np.random.default_rng([e.seed, seed])                # the take
     n = len(rpm)
@@ -254,7 +260,7 @@ def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = 
         at = _firings(phase, (deg + EVO_DEG) % 720.0)
         ix = np.clip(at.astype(int), 0, n - 1)
         r, ld = np.maximum(rpm[ix], 60.0), load[ix]
-        slack = 0.11 + 0.31 * np.exp(-ld / 0.07)                                     # closed throttle and idle burn unevenly
+        slack = 0.11 + 0.27 * np.exp(-ld / 0.07)                                     # closed throttle and idle burn unevenly
         quick = 1 - 0.5 * np.clip(2 - r / e.idle_rpm, 0, 1)                          # at idle that comes in spells, in the overrun stroke by stroke
         lean = 0.9 * quick * signal.lfilter([0.8], [1, -0.6], rng.standard_normal(len(at)))            # a lean cycle lingers into the next,
         w = 1 + slack * (lean + _wander(n, rng, 0.85, 0.5, at))                      # a lean spell lasts for many
@@ -281,14 +287,14 @@ def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = 
         extra = e.header_m[cyl] - shortest
         start = at + (e.header_m[cyl] / c + (late[i] + 4.0 * quick * slack * u[0]) / 6 / r + 20e-6 * u[1]) * SR
         start = start - np.interp(at, when, ahead) + mood[1] * e.idle_rpm / r + drift[ix]
-        front = 9.0 / 6 / r * (1.6 - 0.6 * ld ** 0.5) * SR                           # the valve opens by degrees: slow revs, soft pulses
+        front = (9.0 if e.turbo else 5.0) / 6 / r * (1.6 - 0.6 * ld ** 0.5) * SR     # the valve opens by degrees: slow revs, soft pulses
         soft = 10 ** (e.header_loss_db_per_m * extra / 20)                           # a long pipe takes the edge off a pulse, not the gas
         rise = front * soft * np.exp(np.maximum(quick * (0.2 + slack) * u[2] + mood[2], -0.3))
         fall = (0.0007 + 14.0 / 6 / r) * SR
         decay = fall * soft ** 0.8 * np.exp(0.12 * quick * u[3])
         gas = lambda up, down: down - 2 / (1 / down + 1 / up) + 1 / (1 / down + 2 / up)      # area under a pulse
         blow = w * gas(front, fall) / gas(rise, decay)
-        stroke = 0.30 - 0.24 * fired[ix] * np.exp(-((ld - 0.1) / 0.05) ** 2)
+        stroke = 0.16 - 0.10 * fired[ix] * np.exp(-((ld - 0.1) / 0.05) ** 2)
         hump = 60 / r * 170 / 360 * SR
         for s, a, up, down, h, g, p in zip(start, amp, rise, decay, hump, blow, stroke):
             j = max(int(np.ceil(s)), 0)
@@ -306,16 +312,19 @@ def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = 
     speed = np.clip(rpm / e.redline_rpm, 0, 1.2)
     s, w = np.array(sorted(stir) or [(0.0, 0.0)]).T                                  # each pulse stirs the gas in its own way
     gust = np.clip(flow / full, 0, 1.5) * np.exp(0.3 * np.interp(np.arange(n), s, w) - 0.045)
-    pace = float(np.mean(gust))                                                      # fast gas tears into smaller, brighter eddies
-    x = _steepen(flow - _onepole(flow, 12.0), 2.6e-3 * e.rasp * SR / full)
-    roar = 0.8 * k ** 0.25 * (0.1 + 0.9 * load) * gust ** 1.1                       # hardly any at idle
-    x = x + roar * _eddies(n, rng, 300.0, 3800.0 * pace ** 1.6)
+    pace = ndimage.uniform_filter1d(gust, SR // 4, mode="nearest") * max(k, 4) / k      # fast gas tears into smaller, brighter eddies
+    beat, slow = flow - _onepole(flow, 12.0), lambda v: np.sqrt(_onepole(v ** 2, 1.0) + 1e-12)
+    x = _steepen(beat, 2.6e-3 * e.rasp * SR / full)
+    calm, more, least = (0.1, 1.5, 0.0) if e.turbo else (0.2, 0.6, 400.0)            # a turbine leaves hardly any at idle
+    roar = (1.3 + more * (1 - speed)) * (calm + (1 - calm) * load) * slow(beat) * gust ** 1.1 / slow(gust ** 1.1)      # as strong as the pulses that tear it off
+    x = x + roar * _eddies(n, rng, 300.0, least + 3800.0 * pace ** 1.6)
     c = 430.0 + 90.0 * float(np.mean(load))
     x = _pipe(x, e.exhaust_m, c, 0.28 - 0.12 * e.muffler, 420.0)
     hz = np.geomspace(280.0, 1400.0, 7) * (1 + 0.08 * build.standard_normal(7))
     shell = _modes(x, hz, 7.0, build.choice([-1, 1], 7) * (300.0 / hz) ** 0.5)       # the muffler's skin, before its packing
-    x = _silence(_scatter(x), e)
+    x = _silence(_scatter(_scatter(x), (5.3, 8.9, 13.7, 19.1), 0.6), e)              # chambers: without them each pulse is a knock
     push = _onepole(gust, 120.0)                                                     # the muffler evens the outflow
+    rush = push * (slow(push ** 3) / slow(push))                                     # noise grows with the cube of the speed, but no single stroke bursts out
 
     mic, side = np.array(MIC[position]), np.linspace(-0.55, 0.55, int(e.outlets)) if e.outlets > 1 else np.array([0.3])
     near = min(np.linalg.norm((0.0, w, 0.32) - mic) for w in side)
@@ -330,7 +339,7 @@ def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = 
     even = _even(sum(ways))
     out = np.zeros(n)
     for h in ways:
-        y = (x * (1 + _wander(n, rng, 0.06)) + 0.08 * k ** 0.5 * push ** 3 * _eddies(n, rng, 60.0, 300.0 + 3000.0 * pace)) / np.sqrt(len(side))
+        y = (x * (1 + _wander(n, rng, 0.06)) + 0.08 * k ** 0.5 * rush * _eddies(n, rng, 60.0, 300.0 + 3000.0 * pace + 1800.0 * fresh)) / np.sqrt(len(side))
         out += signal.oaconvolve(y, signal.oaconvolve(h, even)[:len(h)])[:n]
     out += 0.02 * _place(shell, AT["shell"], mic, near, build, -10.0, 1500.0)
     hidden = 1.0 if position == "exhaust" else 0.5                                  # seen from the side the bodywork covers the engine bay
@@ -397,7 +406,7 @@ def _starter(e: VirtualEngine, speed, pull, key: int, off: int, position: str) -
     """The starter, heard from behind through the car: every tooth of the ring gear knocks as hard as the pinion pushes, so it growls on
     each compression, no tooth is like the next, and casing, floor and yard take the edge off."""
     n, rng = len(speed), np.random.default_rng([e.seed, 8])
-    force = 0.16 * (speed > 60) + 0.18 * np.clip(speed / 80 - 2.4, 0, 1) + np.minimum(pull / 1000.0, 1.0) ** 2.2
+    force = 0.04 * (speed > 60) + 1.2 * np.minimum(pull / 1000.0, 1.2) ** 3.5
     turns = np.cumsum(speed) / 60 / SR
     x = 0.05 * force * np.sqrt(speed / 200) * rng.standard_normal(n)
     for teeth, g in ((int(rng.integers(118, 142)), 1.0), (int(rng.integers(330, 380)), 0.8)):       # ring gear, reduction gear
@@ -409,7 +418,7 @@ def _starter(e: VirtualEngine, speed, pull, key: int, off: int, position: str) -
     for at, a in ((key - len(m), 0.7), (key, 1.2), (off, 0.4)):                      # plunger, pinion, pinion back
         x[at + m] += a * np.exp(-m / (0.004 * SR)) * rng.standard_normal(len(m))
     hz = np.geomspace(150.0, 5000.0, 11) * np.exp(0.08 * rng.standard_normal(11))
-    x = _modes(x, hz, 3.0, (-1.0) ** np.arange(11) * (hz / 400) ** -0.5)
+    x = _modes(x, hz, 3.0, (-1.0) ** np.arange(11) * (hz / 400) ** -0.7)
     return _place(x, (3.0, 0.2, 0.3), np.array(MIC[position]), 1.0, rng, 0.0, 900.0)
 
 
@@ -417,10 +426,11 @@ def cold_start(e: VirtualEngine, position: str = "exhaust") -> tuple:
     """(sound, [[seconds, RPM], ...] from the moment it fires)."""
     rng = np.random.default_rng([e.seed, 99])
     rpm, motor, pull, load, fired, first, off = _turn_over(e, rng, 0.6, 1.55 + 0.2 * rng.random(), 10.0)
-    y, key = render(e, rpm, load, position, 98, fired, held=True), int(0.6 * SR)
+    fresh = np.exp(-np.maximum(np.arange(len(rpm)) - first, 0) / (0.35 * SR)) * (np.arange(len(rpm)) >= first)
+    y, key = render(e, rpm, load, position, 98, fired, held=True, fresh=fresh), int(0.6 * SR)
     last, wide = y[-3 * SR:], SR // 16
     whirr = _starter(e, motor, pull, key, off, position)
-    whirr *= 0.10 * np.std(_sos(last, 250.0, "low", 4)) / np.std(whirr[key + SR // 10:first])       # set against the hum of the idle, not its hiss
+    whirr *= 0.06 * np.std(_sos(last, 250.0, "low", 4)) / np.std(whirr[key + SR // 10:first])       # set against the hum of the idle, not its hiss
     loud = lambda x: ndimage.uniform_filter1d(ndimage.maximum_filter1d(np.abs(x), wide), wide) / np.abs(last).max()
     sound = sum(x / (1 + (loud(x) / 1.6) ** 8) ** 0.125 for x in (y, whirr))                 # the recorder turns itself down: no peak stands far above the idle
     even = signal.sosfiltfilt(signal.butter(2, 5.0, fs=SR, output="sos"), rpm)       # without the beat of the single strokes

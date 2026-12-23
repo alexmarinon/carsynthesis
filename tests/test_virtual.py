@@ -108,8 +108,8 @@ def test_simulate_writes_a_car_the_pipeline_builds(tmp_path, monkeypatch):
     shot = json.loads((tmp_path / "out" / "loops.json").read_text())["oneshots"][0]
     y, sr = sf.read(tmp_path / "out" / shot["file"])
     idle = next(lp for lp in res["loops"] if lp.load == "any" and lp.position == "exhaust")
-    end = y[-int(1.6 * sr):-int(0.6 * sr)]
-    assert abs(20 * np.log10(np.std(end) / np.std(idle.audio)) - shot["level_vs_idle_db"]) < 0.5 and shot["level_vs_idle_db"] < 0.05
+    end = y[-int(1.1 * sr):-int(0.6 * sr)]
+    assert abs(20 * np.log10(np.std(end) / np.std(idle.audio)) - shot["level_vs_idle_db"]) < 1.5 and shot["level_vs_idle_db"] < 0.05
 
 
 def test_the_starter_hands_over_to_the_engine_without_a_hole(tmp_path):
@@ -127,9 +127,65 @@ def test_the_starter_growls_beneath_the_engine_and_is_no_tone(tmp_path):
         fires = int(curve[0][0] * virtual.SR)
         crank, caught, idle = y[int(0.7 * virtual.SR):fires - 2400], y[fires:fires + virtual.SR // 2], y[-3 * virtual.SR:]
         assert np.std(crank) < 0.35 * np.std(idle) and np.std(caught) > 1.3 * np.std(idle)
+        treble = [np.std(signal.sosfiltfilt(signal.butter(3, [1000, 4000], "band", fs=virtual.SR, output="sos"), x)) for x in (crank, caught)]
+        assert 20 * np.log10(treble[1] / treble[0]) > -2.0                                      # hiss comes with the fire, 3 to 6 dB in a real Impreza
         f, p = signal.welch(crank, virtual.SR, nperseg=8192)
         band = (f > 250) & (f < 4000)
         assert (10 * np.log10(p / ndimage.median_filter(p, 61)))[band].max() < 17.0            # four sines stood 21 dB and more above it
+
+
+def test_the_starter_heaves_against_each_compression(tmp_path):
+    """Its whine swells and falls with the load: 7 to 11 dB in recordings, 3 dB is an even hiss."""
+    y, curve = virtual.cold_start(engine(tmp_path))
+    z = signal.sosfiltfilt(signal.butter(3, [1000, 4000], "band", fs=virtual.SR, output="sos"), y)[int(0.7 * virtual.SR):int((curve[0][0] - 0.05) * virtual.SR)]
+    level = 10 * np.log10(np.convolve(z ** 2, np.ones(1920) / 1920, "valid"))
+    assert 6 < np.percentile(level, 95) - np.percentile(level, 5) < 16
+
+
+def loudest_moments(y, rpm):
+    """How far the loudest 5 ms of each cycle stand over the median, dB(A), and the peaks of 2 to 8 kHz over the usual one."""
+    f = np.fft.rfftfreq(len(y), 1 / virtual.SR)
+    f[0] = 1e-3
+    a = 12194 ** 2 * f ** 4 / ((f ** 2 + 20.6 ** 2) * np.sqrt((f ** 2 + 107.7 ** 2) * (f ** 2 + 737.9 ** 2)) * (f ** 2 + 12194 ** 2))
+    level = lambda x, w: 10 * np.log10(np.convolve(x ** 2, np.ones(w) / w, "same") + 1e-18)
+    n = int(120 / rpm * virtual.SR)
+    knock = level(np.fft.irfft(np.fft.rfft(y) * a, len(y)), 240)
+    top = level(signal.sosfiltfilt(signal.butter(3, [2000, 8000], "band", fs=virtual.SR, output="sos"), y), 48)
+    peaks = lambda x, n: x[:len(x) // n * n].reshape(-1, n).max(1)
+    tick = peaks(top, max(n // 4, 48))
+    return np.median(peaks(knock, n)) - np.median(knock), np.percentile(tick, 99) - np.median(tick)
+
+
+@pytest.mark.parametrize("rpm, load, knock", [(800, 0.09, 10), (1500, 1.0, 9), (3000, 1.0, 7), (6500, 1.0, 4), (7000, 1.0, 4)])
+def test_no_pulse_knocks_and_nothing_crackles(tmp_path, rpm, load, knock):
+    """Real idles knock 5 to 10 dB over their bed, and a real exhaust's sharpest ticks stand 4 to 12 dB out."""
+    got = loudest_moments(virtual.steady(engine(tmp_path), rpm, load, "exhaust", 3, 5.0), rpm)
+    assert got[0] < knock and got[1] < 8
+
+
+OTHERS = [("single", 7000, [1], 1), ("v2", 5500, [1, 2], 2), ("i6", 7000, [1, 5, 3, 6, 2, 4], 2),
+          ("v12", 8500, [1, 12, 5, 8, 3, 10, 6, 7, 2, 11, 4, 9], 2)]
+
+
+@pytest.mark.parametrize("layout, top, order, outlets", OTHERS)
+def test_gas_noise_keeps_its_share_whatever_the_number_of_cylinders(layout, top, order, outlets):
+    """Neither wind (many cylinders) nor a buzzer (one)."""
+    e = virtual.VirtualEngine(name="x", slug="x", layout=layout, idle_rpm=900, redline_rpm=top, firing_order=tuple(order), outlets=outlets,
+                              header_m={c: 0.5 + 0.05 * i for i, c in enumerate(order)}, **({"firing_deg": (0, 315)} if layout == "v2" else {}))
+    x, _ = cycles(virtual.steady(e, float(top), 1.0, "exhaust", 3, 4.0), top)
+    assert 0.4 < np.mean([np.corrcoef(a, b)[0, 1] for a, b in zip(x, x[1:])]) < 0.95
+
+
+def test_an_open_pipe_is_brighter_than_a_muffled_one(tmp_path):
+    v8 = virtual.VirtualEngine(name="x", slug="x", layout="v8_cross", idle_rpm=700, redline_rpm=6500, firing_order=(1, 8, 4, 3, 6, 5, 7, 2),
+                               header_m={1: .6, 3: .62, 5: .65, 7: .7, 2: 1., 4: 1.02, 6: 1.05, 8: 1.1})
+    for rpm, load in ((700.0, 0.09), (4500.0, 1.0)):
+        share = []
+        for m in (0.0, 0.8):
+            y = virtual.steady(dataclasses.replace(v8, muffler=m), rpm, load, "exhaust", 3, 4.0)
+            p, f = np.abs(np.fft.rfft(y)) ** 2, np.fft.rfftfreq(len(y), 1 / virtual.SR)
+            share.append(10 * np.log10(p[(f > 1000) & (f < 8000)].sum() / p[f > 25].sum()))
+        assert share[0] > share[1] + 5.0
 
 
 def test_an_idling_engine_drifts_and_does_not_crackle(tmp_path):

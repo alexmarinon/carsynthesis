@@ -690,10 +690,65 @@ def test_a_start_ends_at_the_pitch_and_level_of_its_idle():
     cut = oneshots.extract_start(y, pipeline.SR, t, rpm, None, 850.0)
     middle = cut["end_s"] - 0.5 * oneshots.FADE_S
     assert abs(np.interp(middle, t, rpm) / 850.0 - 1.05) < 0.01
-    x = 0.2 * np.sin(np.arange(4 * pipeline.SR) * 0.05)
-    x[:pipeline.SR] *= 6.0
-    gain = oneshots.ride(x, pipeline.SR, 1.0, 0.9)
-    assert np.abs(x * gain).max() <= 0.9 + 1e-9 and np.isclose(gain[-1], 1.0) and gain[0] < 0.8
+    held = y[int((middle - 0.25) * pipeline.SR):int((middle + 0.25) * pipeline.SR)]
+    assert abs(cut["settled_rms_db"] - 20 * np.log10(np.std(held))) < 0.3
+
+
+def test_an_engine_that_catches_below_its_idle_keeps_its_rev():
+    from carsynth import oneshots
+
+    t = np.arange(900) * HOP
+    rpm = np.where(t < 1.0, np.nan, np.interp(t, [1.0, 2.2, 3.0, 6.0], [500, 700, 1500, 850]))
+    cut = oneshots.extract_start(np.random.default_rng(1).standard_normal(int(9 * pipeline.SR)) * 0.1, pipeline.SR, t, rpm, None, 850.0)
+    assert 5.5 < cut["end_s"] < 6.5
+
+
+def test_a_start_keeps_its_jump_and_the_loops_make_room_for_it(tmp_path):
+    from carsynth import oneshots
+
+    man = car(tmp_path, [("start", "exhaust", "cold_start")])
+    sr, t = pipeline.SR, np.arange(int(8 / HOP)) * HOP
+    rpm = np.where(t < 1.5, np.nan, 850 + 900 * np.exp(1.5 - t))
+    level = np.interp(np.arange(8 * sr) / sr, [0, 0.7, 0.701, 1.5, 1.51, 2.5, 3.1, 8], [0, 0, 0.02, 0.02, 0.3, 0.3, 0.1, 0.1])
+    y = np.random.default_rng(2).standard_normal(8 * sr) * level
+    clip = pipeline.replace(recorded(man, 0, y, 850.0), times=t, rpm=rpm)
+    idle = lambda: pipeline.Loop("exhaust", "any", 850.0, 0.14 * np.random.default_rng(3).standard_normal(sr), 7, None, None, ["i"])
+    loops = [idle()]
+    shot = pipeline.extract_oneshots(man, [clip], loops)[0]
+    rms = lambda x: 20 * np.log10(np.std(x))
+    a = shot.audio
+    n, k = int(oneshots.FADE_S * sr), int((1.5 - 0.7 + oneshots.PRE_ROLL_S) * sr)
+    assert np.abs(a).max() <= 10 ** (man.output.peak_dbfs / 20) + 1e-9
+    assert -pipeline.HEADROOM_DB - 0.01 <= rms(loops[0].audio) - rms(idle().audio) < -1.0
+    assert abs(rms(a[-2 * n:-n]) - rms(loops[0].audio) - shot.vs_idle_db) < 1.0
+    assert abs(rms(a[k + 2400:k + sr // 2]) - rms(a[-2 * n:-n]) - 9.54) < 0.5 and abs(rms(a[k + 2400:k + sr // 2]) - rms(a[k - sr // 2:k - 2400]) - 23.5) < 0.5
+
+
+def test_neighbouring_loops_hold_their_first_orders_in_phase():
+    n, per = 12, 4000
+    x = np.arange(n * per) / per
+    wave = lambda *turn: sum(np.cos(2 * np.pi * h * x + p) / h for h, p in zip((2, 3, 4, 6, 8), turn))
+    make = lambda load, rpm, *turn: pipeline.Loop("exhaust", load, rpm, wave(*turn), n, None, None, ["a"])
+    loops = [make("any", 800.0, 0, 0, 0, 0, 0), make("on", 1000.0, 0, 0, 2.5, 0, 0), make("off", 1000.0, 0, 2.0, 0, 0, 3.0), make("on", 1500.0, 0, 0, -2.5, 1.0, 0)]
+    pipeline.align_phases(loops)
+    line = [pipeline.cycle_harmonics(lp.audio, n)[np.array([2, 3, 4, 6, 8]) - 1] for lp in loops]
+    for a, b, most in ((0, 1, pipeline.PHASE_REACH), (1, 2, 0.0), (1, 3, pipeline.PHASE_REACH)):
+        assert np.abs(np.angle(line[a] * np.conj(line[b]))).max() <= most + 0.05
+    assert np.allclose(np.abs(line), np.abs(line[0]), rtol=0.02)
+
+
+def test_a_layer_goes_on_at_the_level_the_main_voice_had(tmp_path):
+    from carsynth.testing import synth_engine as se
+
+    man = car(tmp_path, [("a", "exhaust", "hold"), ("b", "exhaust", "pull"), ("c", "exhaust", "pull")], "output: {rpms: [3000, 4000], loads: [on]}")
+    for c in man.clips[1:]:
+        c.layer = "second"
+    man.output.layers = {"second": 0.0}
+    y = [se.render_steady("i4", r, 0.7, "exhaust", dur=4.0).audio.astype(float) * g for r, g in ((3000.0, 1.0), (3000.0, 0.1), (4000.0, 0.1))]
+    clips = [recorded(man, i, v, r) for i, (v, r) in enumerate(zip(y, (3000.0, 3000.0, 4000.0)))]
+    loops, _ = pipeline.build_layers(man, "exhaust", clips, 850.0, [3000.0, 4000.0])
+    pipeline.apply_levels(man, loops)
+    assert [lp.rpm for lp in loops] == [3000.0, 4000.0] and abs(loops[0].natural_db - loops[1].natural_db) < 6.0
 
 
 def test_a_yard_keeps_the_loop_seamless_and_its_tilt(good_loop):

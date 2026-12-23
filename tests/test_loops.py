@@ -273,3 +273,22 @@ def test_variety_does_not_let_a_short_pattern_come_round(blips):
     assert quality.seam_metrics(mixed["audio"], SR)["seam_flux_ratio"] < quality.SEAM_WARN
     again = loops.build_loop([blips], 3000.0, "off", {}, {**cfg, "variety_s": 1.5})
     assert np.array_equal(mixed["audio"], again["audio"])
+
+
+def test_a_pop_in_one_recorded_cycle_does_not_come_round(blips, monkeypatch):
+    cfg = {"min_s": 2.0, "max_s": 3.0, "variety_s": 1.5}
+    rpm, y = blips["rpm"], blips["y"].copy()
+    falling = np.flatnonzero((np.abs(rpm - 3000) < 60) & (np.gradient(rpm) < 0))
+    at = int(blips["times"][falling[len(falling) // 2]] * SR)
+    y[at:at + 240] += 6 * np.std(y) * np.hanning(240) * np.sin(np.arange(240) * 2 * np.pi * 1200 / SR)
+
+    def stands_out(y):
+        """The highest peak above 300 Hz of any cycle against that of the usual one."""
+        x = loops.build_loop([dict(blips, y=y)], 3000.0, "off", {}, cfg)["audio"]
+        high = np.abs(np.fft.irfft(np.fft.rfft(x) * (np.fft.rfftfreq(len(x), 1 / SR) > 300), len(x)))
+        peaks = high[:len(high) // 1920 * 1920].reshape(-1, 1920).max(1)
+        return peaks.max() / np.median(peaks)
+
+    assert stands_out(blips["y"]) < 1.7 and stands_out(y) < 1.7
+    monkeypatch.setattr(loops, "POP_DB", 99.0)
+    assert stands_out(y) > 3.0

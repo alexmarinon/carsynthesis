@@ -36,6 +36,8 @@ MIN_FIT_CYCLES = 6
 MIN_ROTATION = 8              # grains per slot to rotate through; short of that, GRAIN_TOLERANCE counts from the best
 AGAIN = 0.5                   # unlikeness equivalent of having played a cycle once more than the others
 STRAY = 0.05                  # and of the draw that keeps two rounds through the same cycles apart
+POP_DB = 5.0                  # a cycle whose peak above
+POP_FROM_HZ = 300.0           # this frequency stands that far over the usual one holds a pop
 VARIETY_REACH = 0.12          # cost beyond that of the best grain accepted for the sake of cfg["variety_s"]
 DIRECTION_PENALTY = 0.08      # deviation equivalent of using material of the other load direction
 LEVEL_CYCLES = 3              # cycles over which a grain's level is measured
@@ -455,11 +457,21 @@ def _slot_grains(passes: list[_Window], slots: int, cut: float, level: float, wa
         good = sum(g[0] <= GRAIN_TOLERANCE for g in found)
         if good < MIN_ROTATION:
             good = max(MIN_ROTATION, sum(g[0] <= found[0][0] + GRAIN_TOLERANCE for g in found))
-        more = [g for g in found[good:] if g[3].matches and g[0] <= found[0][0] + VARIETY_REACH]
+        more = [g for g in found[good:] if g[3].matches and g[0] <= found[0][0] + VARIETY_REACH and abs(20 * np.log10(g[4])) <= MAX_GAIN_DB]
         found = found[:good] + more[:max(wanted - good, 0)]
         chosen.append(sorted(found, key=lambda g: g[1]))
         costs.append(np.mean([g[0] for g in found]))
     return chosen, float(np.mean(costs))
+
+
+def _without_pops(grains: list, n: int, sr: int) -> list:
+    """The grains (whole cycles) without those that hold a pop: once in a recording it is life, coming round it is a tick."""
+    at = np.arange(-int(CROSSFADE_S * sr), n + int(CROSSFADE_S * sr))                # with what the crossfades take from either side
+    band = np.fft.rfftfreq(len(at), 1.0 / sr) > POP_FROM_HZ
+    high = lambda g: np.fft.irfft(np.fft.rfft(g[3].track.read(g[2] + g[3].offset + at / n)) * band, len(at))
+    top = np.array([g[4] * np.abs(high(g)).max() for g in grains])
+    calm = [g for g, t in zip(grains, top) if t <= np.median(top) * 10 ** (POP_DB / 20)]
+    return calm if len(calm) >= 3 else grains
 
 
 def _chain_texture(passes: list[_Window], template: np.ndarray, level: float, n_min: int, n_max: int, sr: int, variety_s: float):
@@ -471,7 +483,7 @@ def _chain_texture(passes: list[_Window], template: np.ndarray, level: float, n_
     chosen, _ = _slot_grains(passes, 1, _quiet_cut(template, 1, sr), level, int(np.ceil(variety_s * sr / n)))
     if chosen is None or len(chosen[0]) < 3:
         return None
-    grains, turn = chosen[0], np.arange(n) / n
+    grains, turn = _without_pops(chosen[0], n, sr), np.arange(n) / n
     unit = lambda x: (x - x.mean()) / (np.linalg.norm(x - x.mean()) + 1e-30)
     own = np.array([unit(w.track.read(v0 + w.offset + turn)) for _, _, v0, w, _ in grains])
     after = np.array([unit(w.track.read(v0 + 1.0 + w.offset + turn)) if v0 + 2.0 + w.offset <= w.b else x
