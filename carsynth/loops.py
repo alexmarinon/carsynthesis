@@ -36,7 +36,8 @@ MIN_FIT_CYCLES = 6
 MIN_ROTATION = 8              # grains per slot to rotate through; short of that, GRAIN_TOLERANCE counts from the best
 AGAIN = 0.5                   # unlikeness equivalent of having played a cycle once more than the others
 STRAY = 0.3                   # and of the draw that keeps two rounds through the same cycles apart
-POPS = ((300.0, 5.0), (2000.0, 10.0))       # (Hz, dB): a cycle whose peak above that frequency stands that far over the usual one holds a pop
+POP_HZ, POP_DB = 300.0, 5.0   # a cycle whose peak above that frequency stands that far over the usual one holds a pop;
+TICK_HZ, TICK_DB = 2000.0, 8.0          # one whose treble peaks that much further out of its own hiss than usual, a tick
 BODY_HZ = 125.0               # level steps are heard above this
 VARIETY_REACH = 0.12          # cost beyond that of the best grain accepted for the sake of cfg["variety_s"]
 DIRECTION_PENALTY = 0.08      # deviation equivalent of using material of the other load direction
@@ -469,12 +470,13 @@ def _slot_grains(passes: list[_Window], slots: int, cut: float, level: float, wa
 
 def _without_pops(grains: list, n: int, sr: int) -> list:
     """The grains (whole cycles) without those that hold a pop: once in a recording it is life, coming round it is a tick."""
-    at = np.arange(-int(CROSSFADE_S * sr), n + int(CROSSFADE_S * sr))                # with what the crossfades take from either side
-    hz, fine = np.fft.rfftfreq(len(at), 1.0 / sr), np.ones(len(grains), bool)
-    spec = [g[4] * np.fft.rfft(g[3].track.read(g[2] + g[3].offset + at / n)) for g in grains]
-    for lo, db in POPS:
-        top = np.array([np.abs(np.fft.irfft(s * (hz > lo), len(at))).max() for s in spec])
-        fine &= top <= np.median(top) * 10 ** (db / 20)
+    at = np.arange(-int(CROSSFADE_S * sr), n + int(CROSSFADE_S * sr)) / n            # with what the crossfades take from either side
+    cycles = np.array([g[4] * g[3].track.read(g[2] + g[3].offset + at) for g in grains])
+    above = lambda hz: signal.sosfiltfilt(signal.butter(4, hz, "high", fs=sr, output="sos"), cycles, axis=1)
+    top = np.abs(above(POP_HZ)).max(1)
+    hiss = ndimage.uniform_filter1d(above(TICK_HZ) ** 2, max(int(0.002 * sr), 1), axis=1)
+    out = 10 * np.log10((hiss.max(1) + 1e-18) / (np.median(hiss, 1) + 1e-18))
+    fine = (top <= np.median(top) * 10 ** (POP_DB / 20)) & (out <= np.median(out) + TICK_DB)
     calm = [g for g, ok in zip(grains, fine) if ok]
     return calm if len(calm) >= 3 else grains
 

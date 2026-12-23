@@ -508,6 +508,12 @@ def match_recordings(man: Manifest, pos: str, tracked: list) -> tuple:
         pad = np.zeros(SR // 5)
         y = t.y if g is None else position_eq.apply_curve(np.concatenate([t.y, pad]), SR, freqs, g)[:len(t.y)]
         out.append(replace(t, y=y))
+    power = lambda y: 10 * np.log10(np.mean(y ** 2) + 1e-18)
+    for layer in {t.clip.layer for t in mine if t.clip.layer and t.clip.exact}:      # simulated clips differ in level as they should
+        known = [i for i, t in enumerate(mine) if t.clip.layer == layer and t.clip.exact]
+        change = [power(out[i].y) - power(mine[i].y) for i in known]
+        for i, c in zip(known, change):
+            out[i].y = out[i].y * 10 ** ((np.mean(change) - c) / 20.0)
     return out, notes
 
 
@@ -555,21 +561,22 @@ def layer_level(level: float | tuple, rpm: float) -> float:
     return float(np.interp(np.log(rpm), np.log(at), db))
 
 
-def carry_on_db(both: list, lp: Loop) -> float:
-    """Gain for a loop only the layer has: it goes on at the level of the main voice where both sound last. `both` holds
-    (layer's loop, main voice's loop) of the same RPM. Open and closed throttle are equally loud in a recording of free revs;
-    half an octave further on they are as far apart again as in the layer."""
-    near = lambda load: min((p for p in both if p[0].load == load), key=lambda p: abs(np.log(p[0].rpm / lp.rpm)), default=None)
+def layer_gains_db(both: list, lone: list) -> list:
+    """Gains for the loops only the layer has, so that they go on at the level of the main voice. `both` holds (layer's loop,
+    main voice's loop) of the same RPM and throttle: along each throttle state the gain runs in straight lines over ln(rpm)."""
     db = lambda p: 10 * np.log10(np.mean(p[1].audio ** 2) / max(np.mean(p[0].audio ** 2), 1e-18))
-    own = near(lp.load) or near("on") or near("off") or near("any")
-    lead = own if lp.load == "any" else near("on") or own
-    left = max(0.0, 1.0 - 2.0 * abs(np.log2(lp.rpm / own[0].rpm)))
-    return float(db(lead) + left * (db(own) - db(lead)))
+    out = []
+    for lp in lone:
+        load = next(ld for ld in (lp.load, "on", "off", "any") if any(p[0].load == ld for p in both))
+        at, gain = zip(*sorted((np.log(p[0].rpm), db(p)) for p in both if p[0].load == load))
+        out.append(float(np.interp(np.log(lp.rpm), at, gain)))
+    return out
 
 
 def build_layers(man: Manifest, pos: str, tracked: list, idle: float, targets: list) -> tuple:
     """(loops of a position with its layers blended, notes). Where only one voice has a loop, that one stands alone. A
-    layer idles where the main voice does, when its idle can be pitched there."""
+    layer idles where the main voice does, when its idle can be pitched there. A layer with a loop for each of the main voice's
+    and more also gives them their level: only it knows how load and revs change it over the whole range."""
     mine = [t for t in tracked if t.clip.position == pos]
     main, notes = build_position(man, pos, [t for t in mine if not t.clip.layer], idle, targets)
     for layer in sorted({t.clip.layer for t in mine if t.clip.layer}):
@@ -582,14 +589,17 @@ def build_layers(man: Manifest, pos: str, tracked: list, idle: float, targets: l
         under, more = build_position(man, pos, clips, idle, targets, {k: main[i].n_cycles for k, i in have.items()}, idles)
         notes += [n for n in more if n not in notes]
         both = [(lp, main[have[lp.load, lp.rpm]]) for lp in under if (lp.load, lp.rpm) in have]
-        for lp in under:
-            i = have.get((lp.load, lp.rpm))
-            if i is None:
-                if both:
-                    lp.audio = lp.audio * 10 ** (carry_on_db(both, lp) / 20.0)
-                main.append(lp)
-            elif lp.n_cycles == main[i].n_cycles:
-                main[i] = blend(main[i], lp, layer_level(man.output.layers[layer], lp.rpm))
+        lone = [lp for lp in under if (lp.load, lp.rpm) not in have]
+        if both and lone and len(both) == len(main):      # the layer covers it all and more: one voice sets the level over the revs
+            for lp, over in both:
+                over.audio = over.audio * float(np.sqrt(np.mean(lp.audio ** 2) / max(np.mean(over.audio ** 2), 1e-18)))
+        elif both:
+            for lp, gain in zip(lone, layer_gains_db(both, lone)):
+                lp.audio = lp.audio * 10 ** (gain / 20.0)
+        for lp, over in both:
+            if lp.n_cycles == over.n_cycles:
+                main[have[lp.load, lp.rpm]] = blend(over, lp, layer_level(man.output.layers[layer], lp.rpm))
+        main += lone
         main.sort(key=lambda lp: (lp.load != "any", lp.rpm, lp.load != "on"))
     return main, notes
 

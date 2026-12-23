@@ -763,12 +763,41 @@ def test_a_layer_goes_on_at_the_level_the_main_voice_had(tmp_path):
     assert [lp.rpm for lp in loops] == [3000.0, 4000.0] and abs(loops[0].natural_db - loops[1].natural_db) < 6.0
 
 
-def test_a_layer_alone_gets_its_own_throttle_difference_back():
-    tone = lambda load, rpm, db: pipeline.Loop("exhaust", load, rpm, 10 ** (db / 20) * np.sin(np.arange(4800) * 0.1), 4, None, None, ["x"])
-    both = [(tone("on", 4500.0, -20), tone("on", 4500.0, -6)), (tone("off", 4500.0, -35), tone("off", 4500.0, -4))]
-    level = {(ld, r): own + pipeline.carry_on_db(both, tone(ld, r, own)) for ld, own in (("on", -19), ("off", -34)) for r in (4600.0, 5000.0, 5500.0, 6000.0, 6500.0)}
-    assert abs(level["on", 4600.0] + 5) < 0.1 and abs(level["off", 4600.0] + 3) < 2.5
-    assert abs(level["on", 6500.0] - level["off", 6500.0] - 15) < 0.1 and level["off", 5500.0] < level["on", 5500.0] - 5
+def sine(load, rpm, db):
+    return pipeline.Loop("exhaust", load, rpm, 10 ** (db / 20) * np.sin(2 * np.pi * np.arange(4800) / 300), 4, 1.0, None, ["x"])
+
+
+def test_a_layer_fills_gaps_at_the_level_around_them():
+    both = [(sine("on", r, -20), sine("on", r, -6)) for r in (2000.0, 4000.0)] + [(sine("off", r, -35), sine("off", r, g)) for r, g in ((2000.0, -8), (4000.0, -4))]
+    gains = pipeline.layer_gains_db(both, [sine("off", 2000.0 * 2 ** 0.5, -35), sine("on", 6000.0, -19), sine("off", 6000.0, -34), sine("any", 800.0, -40)])
+    assert np.allclose(gains, [29.0, 14.0, 31.0, 14.0], atol=0.01)
+
+
+def test_a_layer_that_covers_everything_sets_the_level_over_the_revs(tmp_path, monkeypatch):
+    man = car(tmp_path, [("a", "exhaust", "rev"), ("b", "exhaust", "pull")])
+    man.clips[1].layer, man.output.layers = "second", {"second": 0.0}
+    rungs = [(ld, r) for r in (2000.0, 3000.0, 4000.0, 6000.0) for ld in ("on", "off")]
+    level = lambda ld, r: 12 * np.log2(r / 6000) - (15 if ld == "off" else 0)
+    monkeypatch.setattr(pipeline, "build_position", lambda man, pos, clips, *_: (
+        [sine(ld, r, level(ld, r)) for ld, r in rungs] if clips[0].clip.layer else [sine(ld, r, -6 + r / 2000) for ld, r in rungs if r < 5000], []))
+    loops, _ = pipeline.build_layers(man, "exhaust", [recorded(man, i, np.zeros(4800), 3000.0) for i in (0, 1)], 850.0, [r for _, r in rungs])
+    pipeline.apply_levels(man, loops)
+    got = {(lp.load, lp.rpm): lp.natural_db for lp in loops}
+    assert len(got) == 8 and all(abs(got[k] - level(*k)) < 0.1 for k in rungs)
+
+
+def test_simulated_clips_of_a_layer_keep_their_levels_when_matched(tmp_path):
+    from carsynth.testing import synth_engine as se
+
+    man = car(tmp_path, [(n, "exhaust", "pull") for n in "abcd"], "output: {rpms: [2000, 4000], match_recordings: true}")
+    y = [se.render_steady("i4", r, 0.7, "exhaust", dur=4.0).audio.astype(float) for r in (2000.0, 4000.0)]
+    for c, name in zip(man.clips[2:], ("sim low", "sim high")):
+        c.layer, c.setup, c.exact = "sim", name, True
+    clips = [recorded(man, i, v, r) for i, (v, r) in enumerate(((y[0], 2000.0), (0.2 * y[1], 4000.0), (0.3 * y[0], 2000.0), (0.5 * y[1], 4000.0)))]
+    out, _ = pipeline.match_recordings(man, "exhaust", clips)
+    db = lambda t: 20 * np.log10(np.std(t.y))
+    assert abs((db(out[3]) - db(out[2])) - (db(clips[3]) - db(clips[2]))) < 0.01
+    assert abs(db(out[2]) - db(clips[2])) > 0.5
 
 
 def test_a_yard_keeps_the_loop_seamless_and_its_tilt(good_loop):

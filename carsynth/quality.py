@@ -39,16 +39,18 @@ def seam_metrics(loop: np.ndarray, sr: int) -> dict:
     }
 
 
-def wrap_step_db(loop: np.ndarray, sr: int) -> tuple:
-    """(level above 125 Hz of the quarter second after the wrap against the one before it, the 95th percentile of such steps
-    anywhere in the loop), dB."""
+def wrap_step_db(loop: np.ndarray, sr: int, n_cycles: int) -> tuple:
+    """(level above 125 Hz of a quarter second against the one before it where the ends of the loop meet, the 95th percentile of
+    such steps anywhere in the loop), dB. Loops are turned into phase after they are cut, so the ends meet within the first cycle."""
     z = np.fft.rfft(np.asarray(loop, np.float64))
     e = np.fft.irfft(z * (np.fft.rfftfreq(len(loop), 1.0 / sr) > 125.0), len(loop)) ** 2
     w = min(int(0.25 * sr), len(loop) // 4)
     c = np.concatenate([[0.0], np.cumsum(np.concatenate([e[-w:], e, e[:w]]))])
-    i = np.arange(0, len(loop), max(w // 12, 1)) + w
+    hop = max(w // 12, 1)
+    i = np.arange(0, len(loop), hop) + w
     d = 10 * np.log10((c[i + w] - c[i] + 1e-18) / (c[i] - c[i - w] + 1e-18))
-    return float(d[0]), float(np.percentile(np.abs(d), 95))
+    near = d[:len(loop) // n_cycles // hop + 1]
+    return float(near[np.argmax(np.abs(near))]), float(np.percentile(np.abs(d), 95))
 
 
 def cycle_hnr_db(loop: np.ndarray, n_cycles: int) -> float:
@@ -78,7 +80,7 @@ def measured_rpm(loop: np.ndarray, sr: int, target_rpm: float, cycle_revs: float
 def measure(loop: np.ndarray, sr: int, target_rpm: float, n_cycles: int, cycle_revs: float = 2.0) -> dict:
     m = seam_metrics(loop, sr)
     m["seam"] = max(m["seam_flux_ratio"], m["seam_jump_ratio"], min(m["seam_hf_ratio"], 50.0))
-    m["wrap_step_db"], m["usual_step_db"] = wrap_step_db(loop, sr)
+    m["wrap_step_db"], m["usual_step_db"] = wrap_step_db(loop, sr, n_cycles)
     m["hnr_db"] = cycle_hnr_db(loop, n_cycles)
     m["rpm_err_pct"] = 100.0 * (measured_rpm(loop, sr, target_rpm, cycle_revs) / target_rpm - 1.0)
     m["peak"] = float(np.abs(loop).max())

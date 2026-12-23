@@ -291,7 +291,8 @@ def test_a_pop_in_one_recorded_cycle_does_not_come_round(blips, monkeypatch):
         return peaks.max() / np.median(peaks)
 
     assert stands_out(blips["y"]) < 1.7 and stands_out(y) < 1.7
-    monkeypatch.setattr(loops, "POPS", ())
+    monkeypatch.setattr(loops, "POP_DB", 99.0)
+    monkeypatch.setattr(loops, "TICK_DB", 99.0)
     assert stands_out(y) > 3.0
 
 
@@ -308,4 +309,33 @@ def test_a_steady_loop_is_cut_where_its_ends_meet_in_level(hold):
     swell = 10 ** (6 * np.sin(2 * np.pi * t / 5.0) / 20)
     high = signal.sosfiltfilt(signal.butter(2, 300, "high", fs=SR, output="sos"), y)
     res = loops.build_loop([dict(hold, y=y - high + high * swell)], 3000.0, "on", {}, dict(CFG))
-    assert abs(quality.wrap_step_db(res["audio"], SR)[0]) < 1.5
+    assert abs(quality.wrap_step_db(res["audio"], SR, res["n_cycles"])[0]) < 1.5
+
+
+def test_a_treble_tick_is_found_by_its_own_cycle(blips, monkeypatch):
+    cfg = {"min_s": 2.0, "max_s": 3.0, "variety_s": 1.5}
+    rpm, y = blips["rpm"], blips["y"].copy()
+    treble = signal.sosfiltfilt(signal.butter(4, 2000, "high", fs=SR, output="sos"), y)
+    falling = np.flatnonzero((np.abs(rpm - 3000) < 60) & (np.gradient(rpm) < 0))
+    at = int(blips["times"][falling[len(falling) // 2]] * SR)
+    y[at:at + 96] += 12 * np.std(treble[at - 960:at + 960]) * np.hanning(96) * np.sin(np.arange(96) * 2 * np.pi * 4000 / SR)
+
+    def tick(y):
+        x = loops.build_loop([dict(blips, y=y)], 3000.0, "off", {}, cfg)["audio"]
+        high = np.fft.irfft(np.fft.rfft(x) * (np.fft.rfftfreq(len(x), 1 / SR) > 2000), len(x)) ** 2
+        level = 10 * np.log10(np.convolve(high, np.ones(96) / 96, "same") + 1e-18)
+        peaks = level[:len(level) // 1920 * 1920].reshape(-1, 1920).max(1)
+        return peaks.max() - np.median(peaks)
+
+    clean = tick(blips["y"])
+    assert tick(y) < clean + 2.0
+    monkeypatch.setattr(loops, "TICK_DB", 99.0)
+    assert tick(y) > clean + 4.0
+
+
+def test_a_level_step_is_found_where_the_ends_meet_even_after_a_turn():
+    n, per = 24, int(120 / 850 * SR)
+    ramp = 10 ** (np.linspace(-3, 3, n * per) / 20) * np.random.default_rng(1).standard_normal(n * per)
+    for turned in (0.0, 0.3, 0.6, 0.9):
+        assert quality.wrap_step_db(np.roll(ramp, int(turned * per)), SR, n)[0] < -4.0
+    assert abs(quality.wrap_step_db(np.random.default_rng(1).standard_normal(n * per), SR, n)[0]) < 1.0

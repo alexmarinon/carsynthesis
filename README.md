@@ -175,11 +175,12 @@ cars/<slug>/out/
   a volume curve for loops built with `level: equal`. It means something only where the recordings share a
   level (one recording session, or `match_recordings`).
 - Clips with a `layer` make loops of their own, which are blended under the loops of the clips without one: same RPM,
-  same number of engine cycles, their first engine orders brought into phase so that none cancels. A layer idles where the
-  main voice does. Where only one voice has a loop it stands alone,
-  at the level the main voice had where both last sound; the difference between open and closed throttle, which free revs
-  hardly have, returns to that of the layer within half an octave. `cars/subaru_mesh` is an example: real recordings up to
-  4500 rpm, a simulated engine that fades in beneath them and carries on to the redline.
+  same number of engine cycles, their first engine orders brought into phase so that none cancels. A layer idles where
+  the main voice does. Where only one voice has a loop it stands alone, at the level the main voice had where both
+  last sound. Simulated clips (`exact`) of a layer keep their level against each other when recordings are matched,
+  and a layer that has a loop for each of the main voice's and more also sets the level of them all (`natural_db`), as
+  revs recorded without load say little about how loud a driven car is. `cars/subaru_mesh` is an example: real
+  recordings up to 4500 rpm, a simulated engine that fades in beneath them and carries on to the redline.
 - `variety`: a rev passes an RPM in a fraction of a second, so its loops are spliced from few engine cycles, and a short
   pattern that comes round is heard as a machine. This takes in more cycles, from a little further away, and strings them so
   that each is followed by the one most like its real successor. A cycle that holds a pop is left out: once in a recording it
