@@ -5,6 +5,7 @@ import numpy as np
 from scipy import signal
 
 SEAM_WARN, SEAM_FAIL = 1.8, 3.5
+WRAP_STEP_WARN_DB = 3.0
 RPM_WARN_PCT, RPM_FAIL_PCT = 0.25, 0.8
 THIN_SOURCE_S = 0.35
 SHIFT_WARN = 0.10
@@ -38,6 +39,18 @@ def seam_metrics(loop: np.ndarray, sr: int) -> dict:
     }
 
 
+def wrap_step_db(loop: np.ndarray, sr: int) -> tuple:
+    """(level above 125 Hz of the quarter second after the wrap against the one before it, the 95th percentile of such steps
+    anywhere in the loop), dB."""
+    z = np.fft.rfft(np.asarray(loop, np.float64))
+    e = np.fft.irfft(z * (np.fft.rfftfreq(len(loop), 1.0 / sr) > 125.0), len(loop)) ** 2
+    w = min(int(0.25 * sr), len(loop) // 4)
+    c = np.concatenate([[0.0], np.cumsum(np.concatenate([e[-w:], e, e[:w]]))])
+    i = np.arange(0, len(loop), max(w // 12, 1)) + w
+    d = 10 * np.log10((c[i + w] - c[i] + 1e-18) / (c[i] - c[i - w] + 1e-18))
+    return float(d[0]), float(np.percentile(np.abs(d), 95))
+
+
 def cycle_hnr_db(loop: np.ndarray, n_cycles: int) -> float:
     """Energy on engine-cycle harmonics over energy between them. The loop is periodic, so harmonics sit on bins k*n_cycles."""
     spec = np.abs(np.fft.rfft(np.asarray(loop, np.float64))) ** 2
@@ -65,6 +78,7 @@ def measured_rpm(loop: np.ndarray, sr: int, target_rpm: float, cycle_revs: float
 def measure(loop: np.ndarray, sr: int, target_rpm: float, n_cycles: int, cycle_revs: float = 2.0) -> dict:
     m = seam_metrics(loop, sr)
     m["seam"] = max(m["seam_flux_ratio"], m["seam_jump_ratio"], min(m["seam_hf_ratio"], 50.0))
+    m["wrap_step_db"], m["usual_step_db"] = wrap_step_db(loop, sr)
     m["hnr_db"] = cycle_hnr_db(loop, n_cycles)
     m["rpm_err_pct"] = 100.0 * (measured_rpm(loop, sr, target_rpm, cycle_revs) / target_rpm - 1.0)
     m["peak"] = float(np.abs(loop).max())
@@ -98,6 +112,8 @@ def grade(metrics: dict, source_seconds: float | None, max_shift: float | None, 
         flag(2, f"audible seam ({metrics['seam']:.1f}x)")
     elif metrics["seam"] > SEAM_WARN:
         flag(1, f"possible seam ({metrics['seam']:.1f}x)")
+    if abs(metrics.get("wrap_step_db", 0.0)) > max(WRAP_STEP_WARN_DB, metrics.get("usual_step_db", 0.0)):
+        flag(1, f"level steps by {metrics['wrap_step_db']:+.1f} dB at the loop point")
     if source_seconds is not None and source_seconds < THIN_SOURCE_S:
         flag(1, f"only {source_seconds:.2f} s of recording near this RPM")
     if max_shift is not None and max_shift > SHIFT_WARN:

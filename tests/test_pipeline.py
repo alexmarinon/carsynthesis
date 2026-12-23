@@ -1,6 +1,7 @@
 import json
 
 import numpy as np
+import pytest
 
 from carsynth import loops, manifest, pipeline
 
@@ -703,6 +704,17 @@ def test_an_engine_that_catches_below_its_idle_keeps_its_rev():
     assert 5.5 < cut["end_s"] < 6.5
 
 
+@pytest.mark.parametrize("later", [[(6.0, 850), (6.3, 3500), (7.5, 850)], [(7.0, 850), (7.01, 1700), (7.1, 1700), (7.11, 850)], [(7.5, 850), (8.0, 905), (8.6, 850)]])
+def test_revs_after_the_idle_has_settled_are_not_part_of_the_start(later):
+    from carsynth import oneshots
+
+    t = np.arange(1200) * HOP
+    at, value = zip((1.0, 1300), (1.4, 1500), (3.0, 850), *later, (12.0, 850))
+    rpm = np.where(t < 1.0, np.nan, np.interp(t, at, value))
+    cut = oneshots.extract_start(np.random.default_rng(1).standard_normal(12 * pipeline.SR) * 0.1, pipeline.SR, t, rpm, None, 850.0)
+    assert 2.8 < cut["end_s"] < 3.4
+
+
 def test_a_start_keeps_its_jump_and_the_loops_make_room_for_it(tmp_path):
     from carsynth import oneshots
 
@@ -749,6 +761,14 @@ def test_a_layer_goes_on_at_the_level_the_main_voice_had(tmp_path):
     loops, _ = pipeline.build_layers(man, "exhaust", clips, 850.0, [3000.0, 4000.0])
     pipeline.apply_levels(man, loops)
     assert [lp.rpm for lp in loops] == [3000.0, 4000.0] and abs(loops[0].natural_db - loops[1].natural_db) < 6.0
+
+
+def test_a_layer_alone_gets_its_own_throttle_difference_back():
+    tone = lambda load, rpm, db: pipeline.Loop("exhaust", load, rpm, 10 ** (db / 20) * np.sin(np.arange(4800) * 0.1), 4, None, None, ["x"])
+    both = [(tone("on", 4500.0, -20), tone("on", 4500.0, -6)), (tone("off", 4500.0, -35), tone("off", 4500.0, -4))]
+    level = {(ld, r): own + pipeline.carry_on_db(both, tone(ld, r, own)) for ld, own in (("on", -19), ("off", -34)) for r in (4600.0, 5000.0, 5500.0, 6000.0, 6500.0)}
+    assert abs(level["on", 4600.0] + 5) < 0.1 and abs(level["off", 4600.0] + 3) < 2.5
+    assert abs(level["on", 6500.0] - level["off", 6500.0] - 15) < 0.1 and level["off", 5500.0] < level["on", 5500.0] - 5
 
 
 def test_a_yard_keeps_the_loop_seamless_and_its_tilt(good_loop):

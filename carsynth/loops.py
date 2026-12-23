@@ -35,9 +35,9 @@ FIT_SAMPLES = 8               # the sensitivity keeps harmonics with at least th
 MIN_FIT_CYCLES = 6
 MIN_ROTATION = 8              # grains per slot to rotate through; short of that, GRAIN_TOLERANCE counts from the best
 AGAIN = 0.5                   # unlikeness equivalent of having played a cycle once more than the others
-STRAY = 0.05                  # and of the draw that keeps two rounds through the same cycles apart
-POP_DB = 5.0                  # a cycle whose peak above
-POP_FROM_HZ = 300.0           # this frequency stands that far over the usual one holds a pop
+STRAY = 0.3                   # and of the draw that keeps two rounds through the same cycles apart
+POPS = ((300.0, 5.0), (2000.0, 10.0))       # (Hz, dB): a cycle whose peak above that frequency stands that far over the usual one holds a pop
+BODY_HZ = 125.0               # level steps are heard above this
 VARIETY_REACH = 0.12          # cost beyond that of the best grain accepted for the sake of cfg["variety_s"]
 DIRECTION_PENALTY = 0.08      # deviation equivalent of using material of the other load direction
 LEVEL_CYCLES = 3              # cycles over which a grain's level is measured
@@ -68,7 +68,7 @@ class _Track:
         self.matches = self.valid
         self.phase = np.arange(len(self.grid), dtype=float)
         self.dev = np.full(len(self.grid), np.inf)
-        self._energy = None
+        self._energy = {}
         if rpm_g is not None:
             self.phase = np.concatenate([[0.0], np.cumsum(rpm_g[1:] + rpm_g[:-1]) * (GRID_S / (120.0 * cycle_revs))])
             self.dev = np.log(rpm_g / target_rpm)
@@ -124,11 +124,12 @@ class _Track:
     def dev_at(self, phase):
         return np.interp(phase, self.phase, self.dev)
 
-    def rms(self, phase0: float, phase1: float) -> float:
-        if self._energy is None:
-            self._energy = np.concatenate([[0.0], np.cumsum(self.y ** 2)])
+    def rms(self, phase0: float, phase1: float, above: float = 0.0) -> float:
+        if above not in self._energy:
+            y = signal.sosfiltfilt(signal.butter(2, above, "high", fs=self.sr, output="sos"), self.y) if above else self.y
+            self._energy[above] = np.concatenate([[0.0], np.cumsum(y ** 2)])
         i0, i1 = (int(round(float(self.time_at(p)) * self.sr)) for p in (phase0, phase1))
-        return float(np.sqrt((self._energy[i1] - self._energy[i0]) / max(i1 - i0, 1)))
+        return float(np.sqrt((self._energy[above][i1] - self._energy[above][i0]) / max(i1 - i0, 1)))
 
     def stride(self, phase: np.ndarray) -> float:
         """Largest step, in clip samples, between successive crank phases."""
@@ -275,13 +276,15 @@ def _windows(tracks: list[_Track], tol: float, guard: float, matches: bool = Tru
 
 
 def _steadiest(win: _Window, cycles: int):
-    """The `cycles` whole cycles of a window with the most even level and RPM, and their unevenness."""
+    """The `cycles` whole cycles of a window with the most even level and RPM whose end goes on at the level of their start,
+    and their unevenness."""
     n = int(win.length)
     edges = win.a + 0.5 * (win.length - n) + np.arange(n + 1)
     level = np.array([20 * np.log10(win.track.rms(p, p + 1) + 1e-12) for p in edges[:-1]])
     dev = np.abs(win.track.dev_at(edges[:-1] + 0.5))
+    body, m = np.array([20 * np.log10(win.track.rms(p, p + 1, BODY_HZ) + 1e-12) for p in edges[:-1]]), max(1, min(4, cycles // 2))
     cost = [np.std(level[k:k + cycles]) * (1.0 + np.mean(dev[k:k + cycles]) / STEADY_TOLERANCE)
-            for k in range(n - cycles + 1)]
+            + 0.5 * abs(np.mean(body[k:k + m]) - np.mean(body[k + cycles - m:k + cycles])) for k in range(n - cycles + 1)]
     k = int(np.argmin(cost))
     a, b = edges[k], edges[k + cycles]
     return float(cost[k]), _Window(win.track, a, b, win.lo, win.hi, 0.5 * (a + b))
@@ -467,10 +470,12 @@ def _slot_grains(passes: list[_Window], slots: int, cut: float, level: float, wa
 def _without_pops(grains: list, n: int, sr: int) -> list:
     """The grains (whole cycles) without those that hold a pop: once in a recording it is life, coming round it is a tick."""
     at = np.arange(-int(CROSSFADE_S * sr), n + int(CROSSFADE_S * sr))                # with what the crossfades take from either side
-    band = np.fft.rfftfreq(len(at), 1.0 / sr) > POP_FROM_HZ
-    high = lambda g: np.fft.irfft(np.fft.rfft(g[3].track.read(g[2] + g[3].offset + at / n)) * band, len(at))
-    top = np.array([g[4] * np.abs(high(g)).max() for g in grains])
-    calm = [g for g, t in zip(grains, top) if t <= np.median(top) * 10 ** (POP_DB / 20)]
+    hz, fine = np.fft.rfftfreq(len(at), 1.0 / sr), np.ones(len(grains), bool)
+    spec = [g[4] * np.fft.rfft(g[3].track.read(g[2] + g[3].offset + at / n)) for g in grains]
+    for lo, db in POPS:
+        top = np.array([np.abs(np.fft.irfft(s * (hz > lo), len(at))).max() for s in spec])
+        fine &= top <= np.median(top) * 10 ** (db / 20)
+    calm = [g for g, ok in zip(grains, fine) if ok]
     return calm if len(calm) >= 3 else grains
 
 
@@ -480,10 +485,12 @@ def _chain_texture(passes: list[_Window], template: np.ndarray, level: float, n_
     wanders from cycle to cycle as it did, joins fall between cycles that are alike, and nothing comes round in the same
     order: a short pattern that repeats is heard as a machine."""
     n = len(template)
-    chosen, _ = _slot_grains(passes, 1, _quiet_cut(template, 1, sr), level, int(np.ceil(variety_s * sr / n)))
+    wanted = int(np.ceil(variety_s * sr / n))
+    chosen, _ = _slot_grains(passes, 1, _quiet_cut(template, 1, sr), level, 2 * wanted)               # some to spare for those with a pop
     if chosen is None or len(chosen[0]) < 3:
         return None
-    grains, turn = _without_pops(chosen[0], n, sr), np.arange(n) / n
+    grains, turn = sorted(_without_pops(chosen[0], n, sr), key=lambda g: g[0]), np.arange(n) / n
+    grains = grains[:max(wanted, MIN_ROTATION, sum(g[0] <= GRAIN_TOLERANCE for g in grains))]
     unit = lambda x: (x - x.mean()) / (np.linalg.norm(x - x.mean()) + 1e-30)
     own = np.array([unit(w.track.read(v0 + w.offset + turn)) for _, _, v0, w, _ in grains])
     after = np.array([unit(w.track.read(v0 + 1.0 + w.offset + turn)) if v0 + 2.0 + w.offset <= w.b else x

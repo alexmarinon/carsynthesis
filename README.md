@@ -163,8 +163,10 @@ cars/<slug>/out/
 
 - Every loop holds a whole number of engine cycles at exactly its nominal RPM and loops from the last
   sample to the first. WAV loops also carry a `smpl` loop chunk and cue markers.
-- All loops of a position start at the same point of the engine cycle, and the phases of their first engine orders are kept
-  within 45 degrees of the neighbouring loop, so neighbouring loops crossfade in a game engine without phasing or a hole in the bass.
+- All loops of a position start at the same point of the engine cycle, and the phases of their first engine orders are
+  brought to within 45 degrees of the loop below, so neighbouring loops crossfade in a game engine without phasing or a hole in
+  the bass. For that the player must keep all loops at the same point of the cycle. Volumes for a crossfade at `x` (0 to 1):
+  `(1 - x) ^ 0.75` and `x ^ 0.75`, also between `on` and `off`. Equal power (`^ 0.5`) makes the hum swell by about 2.5 dB between every two loops.
 - `on` loops come from material where RPM was rising or held, `off` loops from falling RPM. Where one
   of the two is short near an RPM the builder fills in from the other and says how much.
 - With `rpms: auto`, loops sit on the `step` grid and at every RPM a `hold` recording sits at; a grid
@@ -175,7 +177,8 @@ cars/<slug>/out/
 - Clips with a `layer` make loops of their own, which are blended under the loops of the clips without one: same RPM,
   same number of engine cycles, their first engine orders brought into phase so that none cancels. A layer idles where the
   main voice does. Where only one voice has a loop it stands alone,
-  at the level the main voice had where both last sound. `cars/subaru_mesh` is an example: real recordings up to
+  at the level the main voice had where both last sound; the difference between open and closed throttle, which free revs
+  hardly have, returns to that of the layer within half an octave. `cars/subaru_mesh` is an example: real recordings up to
   4500 rpm, a simulated engine that fades in beneath them and carries on to the redline.
 - `variety`: a rev passes an RPM in a fraction of a second, so its loops are spliced from few engine cycles, and a short
   pattern that comes round is heard as a machine. This takes in more cycles, from a little further away, and strings them so
@@ -188,7 +191,7 @@ cars/<slug>/out/
   with the engine doing the same (held, pulling up, falling), and each gets an EQ (at most 12 dB per band either way, plus a level) that brings it to their common tone.
   They meet in the middle, so a much duller or thinner recording also dulls or thins the others: name the good ones
   (`match_recordings: [exhaust_revs.mp3, exhaust_idle.mp3]`), and the rest is brought to their tone instead.
-- Grades: **A** ship, **B** listen first, **C** do not ship. Each grade lists its reasons (seam, pitch,
+- Grades: **A** ship, **B** listen first, **C** do not ship. Each grade lists its reasons (seam, a level step at the loop point, pitch,
   too little recording near that RPM, source pitched too far, too few different engine cycles, mostly
   material of the other throttle state, low tracking confidence, derived, or drawn from a recording
   whose RPM track was flagged and has not been marked `checked`).

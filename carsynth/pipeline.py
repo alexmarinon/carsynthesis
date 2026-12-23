@@ -555,6 +555,18 @@ def layer_level(level: float | tuple, rpm: float) -> float:
     return float(np.interp(np.log(rpm), np.log(at), db))
 
 
+def carry_on_db(both: list, lp: Loop) -> float:
+    """Gain for a loop only the layer has: it goes on at the level of the main voice where both sound last. `both` holds
+    (layer's loop, main voice's loop) of the same RPM. Open and closed throttle are equally loud in a recording of free revs;
+    half an octave further on they are as far apart again as in the layer."""
+    near = lambda load: min((p for p in both if p[0].load == load), key=lambda p: abs(np.log(p[0].rpm / lp.rpm)), default=None)
+    db = lambda p: 10 * np.log10(np.mean(p[1].audio ** 2) / max(np.mean(p[0].audio ** 2), 1e-18))
+    own = near(lp.load) or near("on") or near("off") or near("any")
+    lead = own if lp.load == "any" else near("on") or own
+    left = max(0.0, 1.0 - 2.0 * abs(np.log2(lp.rpm / own[0].rpm)))
+    return float(db(lead) + left * (db(own) - db(lead)))
+
+
 def build_layers(man: Manifest, pos: str, tracked: list, idle: float, targets: list) -> tuple:
     """(loops of a position with its layers blended, notes). Where only one voice has a loop, that one stands alone. A
     layer idles where the main voice does, when its idle can be pitched there."""
@@ -572,10 +584,9 @@ def build_layers(man: Manifest, pos: str, tracked: list, idle: float, targets: l
         both = [(lp, main[have[lp.load, lp.rpm]]) for lp in under if (lp.load, lp.rpm) in have]
         for lp in under:
             i = have.get((lp.load, lp.rpm))
-            if i is None:                             # it goes on at the level the main voice has where both sound last
+            if i is None:
                 if both:
-                    a, b = min(both, key=lambda p: (p[0].load != lp.load, abs(np.log(p[0].rpm / lp.rpm))))
-                    lp.audio = lp.audio * float(np.sqrt(np.mean(b.audio ** 2) / max(np.mean(a.audio ** 2), 1e-18)))
+                    lp.audio = lp.audio * 10 ** (carry_on_db(both, lp) / 20.0)
                 main.append(lp)
             elif lp.n_cycles == main[i].n_cycles:
                 main[i] = blend(main[i], lp, layer_level(man.output.layers[layer], lp.rpm))
@@ -792,12 +803,12 @@ def align_phases(loops: list) -> None:
             if lp.load == "off" and last.get("on") is not None and last["on"][0] == lp.rpm:
                 ref = last["on"][1]
             if ref is None:
-                prev = last.get(lp.load) or last.get("on") or last.get("any") or last.get("off")
+                prev = next((last[k] for k in (("newest",) if lp.load == "any" else (lp.load, "on", "any", "off")) if k in last), None)
                 ref = prev[1] if prev else None
             if ref is not None:
                 same = lp.load == "off" and last.get("on") is not None and last["on"][0] == lp.rpm
                 lp.audio = in_phase(ref, lp.audio, lp.n_cycles, 0.0 if same else PHASE_REACH)
-            last[lp.load] = (lp.rpm, cycle_harmonics(lp.audio, lp.n_cycles))
+            last[lp.load] = last["newest"] = (lp.rpm, cycle_harmonics(lp.audio, lp.n_cycles))
             if lp.load == "any":
                 last["on"] = last["off"] = last["any"]
 

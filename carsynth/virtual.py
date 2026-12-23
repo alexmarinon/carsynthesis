@@ -260,7 +260,7 @@ def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = 
         at = _firings(phase, (deg + EVO_DEG) % 720.0)
         ix = np.clip(at.astype(int), 0, n - 1)
         r, ld = np.maximum(rpm[ix], 60.0), load[ix]
-        slack = 0.11 + 0.27 * np.exp(-ld / 0.07)                                     # closed throttle and idle burn unevenly
+        slack = 0.11 + 0.18 * np.exp(-ld / 0.07)                                     # closed throttle and idle burn unevenly
         quick = 1 - 0.5 * np.clip(2 - r / e.idle_rpm, 0, 1)                          # at idle that comes in spells, in the overrun stroke by stroke
         lean = 0.9 * quick * signal.lfilter([0.8], [1, -0.6], rng.standard_normal(len(at)))            # a lean cycle lingers into the next,
         w = 1 + slack * (lean + _wander(n, rng, 0.85, 0.5, at))                      # a lean spell lasts for many
@@ -312,7 +312,7 @@ def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = 
     speed = np.clip(rpm / e.redline_rpm, 0, 1.2)
     s, w = np.array(sorted(stir) or [(0.0, 0.0)]).T                                  # each pulse stirs the gas in its own way
     gust = np.clip(flow / full, 0, 1.5) * np.exp(0.3 * np.interp(np.arange(n), s, w) - 0.045)
-    pace = ndimage.uniform_filter1d(gust, SR // 4, mode="nearest") * max(k, 4) / k      # fast gas tears into smaller, brighter eddies
+    pace = np.maximum(ndimage.uniform_filter1d(gust, SR // 4, mode="nearest"), 0.0) * max(k, 4) / k      # fast gas tears into smaller, brighter eddies
     beat, slow = flow - _onepole(flow, 12.0), lambda v: np.sqrt(_onepole(v ** 2, 1.0) + 1e-12)
     x = _steepen(beat, 2.6e-3 * e.rasp * SR / full)
     calm, more, least = (0.1, 1.5, 0.0) if e.turbo else (0.2, 0.6, 400.0)            # a turbine leaves hardly any at idle
@@ -339,7 +339,7 @@ def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = 
     even = _even(sum(ways))
     out = np.zeros(n)
     for h in ways:
-        y = (x * (1 + _wander(n, rng, 0.06)) + 0.08 * k ** 0.5 * rush * _eddies(n, rng, 60.0, 300.0 + 3000.0 * pace + 1800.0 * fresh)) / np.sqrt(len(side))
+        y = (x * (1 + _wander(n, rng, 0.06)) + 0.08 * k ** 0.5 * rush * _eddies(n, rng, 60.0, 300.0 + 3000.0 * pace + 1000.0 * fresh)) / np.sqrt(len(side))
         out += signal.oaconvolve(y, signal.oaconvolve(h, even)[:len(h)])[:n]
     out += 0.02 * _place(shell, AT["shell"], mic, near, build, -10.0, 1500.0)
     hidden = 1.0 if position == "exhaust" else 0.5                                  # seen from the side the bodywork covers the engine bay

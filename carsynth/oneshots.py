@@ -47,15 +47,17 @@ def extract_start(y: np.ndarray, sr: int, times: np.ndarray, rpm: np.ndarray, so
     lr = np.log(np.where(run, rpm, np.nan))
     w = max(3, int(SETTLE_WINDOW_S / hop_t))
     end_s = min(fire_s + MAX_AFTER_FIRE_S, len(y) / sr)
-    start_i = int(np.argmax(run)) + int(0.8 / hop_t)
+    start_i, calm_s = int(np.argmax(run)) + int(0.8 / hop_t), fire_s + MAX_AFTER_FIRE_S
     for i in range(start_i, len(times) - w):
         seg = lr[i:i + w]
         if np.all(np.isfinite(seg)) and (seg.max() - seg.min()) < SETTLE_RATE:
             end_s = min(end_s, float(times[i + w]) + FADE_S)
-            break
+            if not idle_rpm or np.exp(seg.mean()) > 0.9 * idle_rpm:
+                calm_s = min(calm_s, float(times[i]))                 # what the engine does after its first settled second is not the start
+                break
     with np.errstate(invalid="ignore"):
         if idle_rpm:                                              # an engine that catches slowly revs up later: look after that
-            soon = np.where(run & (times <= fire_s + MAX_AFTER_FIRE_S), rpm, 0.0)
+            soon = np.where(run & (times <= calm_s), rpm, 0.0)
             if soon.max() > idle_rpm * (1.0 + SETTLE_RATE):
                 start_i = max(start_i, int(np.argmax(soon)))
         near = np.flatnonzero(rpm[start_i:] <= idle_rpm * (1.0 + SETTLE_RATE)) if idle_rpm else []

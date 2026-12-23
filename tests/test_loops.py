@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from scipy import signal
 
 from carsynth import loops, quality
 from carsynth.testing import synth_engine as se
@@ -290,5 +291,21 @@ def test_a_pop_in_one_recorded_cycle_does_not_come_round(blips, monkeypatch):
         return peaks.max() / np.median(peaks)
 
     assert stands_out(blips["y"]) < 1.7 and stands_out(y) < 1.7
-    monkeypatch.setattr(loops, "POP_DB", 99.0)
+    monkeypatch.setattr(loops, "POPS", ())
     assert stands_out(y) > 3.0
+
+
+def test_a_loop_of_few_cycles_is_not_played_in_one_fixed_order(blips):
+    part = (blips["times"] >= 2.2) & (blips["times"] < 3.0)
+    one = dict(blips, y=blips["y"][int(2.2 * SR):int(3.0 * SR)], times=blips["times"][part] - 2.2, rpm=blips["rpm"][part])
+    loop = loops.build_loop([one], 3000.0, "off", {}, {"min_s": 2.0, "max_s": 3.0, "variety_s": 1.5})
+    assert loop["meta"]["planner"] == "texture" and loop["meta"]["distinct_cycles"] <= 10
+    assert comes_round(loop["audio"], loop["n_cycles"]) < 0.3
+
+
+def test_a_steady_loop_is_cut_where_its_ends_meet_in_level(hold):
+    y, t = hold["y"], np.arange(len(hold["y"])) / SR
+    swell = 10 ** (6 * np.sin(2 * np.pi * t / 5.0) / 20)
+    high = signal.sosfiltfilt(signal.butter(2, 300, "high", fs=SR, output="sos"), y)
+    res = loops.build_loop([dict(hold, y=y - high + high * swell)], 3000.0, "on", {}, dict(CFG))
+    assert abs(quality.wrap_step_db(res["audio"], SR)[0]) < 1.5

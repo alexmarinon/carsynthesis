@@ -176,6 +176,14 @@ def test_gas_noise_keeps_its_share_whatever_the_number_of_cylinders(layout, top,
     assert 0.4 < np.mean([np.corrcoef(a, b)[0, 1] for a, b in zip(x, x[1:])]) < 0.95
 
 
+@pytest.mark.parametrize("layout, order, deg, seed", [("single", (1,), (), 1), ("single", (1,), (), 2), ("i2", (1, 2), (0, 180), 2)])
+def test_engines_with_long_silent_gaps_start_too(layout, order, deg, seed):
+    e = virtual.VirtualEngine(name="x", slug="x", layout=layout, idle_rpm=1100, redline_rpm=7000, firing_order=order, firing_deg=deg, outlets=1,
+                              header_m={c: 0.8 for c in order}, exhaust_m=1.0, seed=seed)
+    y, curve = virtual.cold_start(e)
+    assert np.isfinite(y).all() and np.std(y[-virtual.SR:]) > 0 and max(r for _, r in curve) > 1200
+
+
 def test_an_open_pipe_is_brighter_than_a_muffled_one(tmp_path):
     v8 = virtual.VirtualEngine(name="x", slug="x", layout="v8_cross", idle_rpm=700, redline_rpm=6500, firing_order=(1, 8, 4, 3, 6, 5, 7, 2),
                                header_m={1: .6, 3: .62, 5: .65, 7: .7, 2: 1., 4: 1.02, 6: 1.05, 8: 1.1})
