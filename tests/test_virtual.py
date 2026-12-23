@@ -1,8 +1,10 @@
+import dataclasses
 import json
 
 import numpy as np
 import pytest
 import soundfile as sf
+from scipy import ndimage, signal
 
 from carsynth import manifest, pipeline, turbo, virtual
 
@@ -116,7 +118,29 @@ def test_the_starter_hands_over_to_the_engine_without_a_hole(tmp_path):
     db = lambda v: 20 * np.log10(np.std(v) + 1e-12)
     settled = db(y[-3 * virtual.SR:])
     k = int(curve[0][0] * virtual.SR)
-    assert min(db(y[i:i + h]) for i in range(k - 10 * h, k + 20 * h, h)) > settled - 15.0
+    assert min(db(y[i:i + h]) for i in range(k, k + 20 * h, h)) > settled - 15.0          # from the catch on; a starter is quieter
+
+
+def test_the_starter_growls_beneath_the_engine_and_is_no_tone(tmp_path):
+    for seed in (1, 2, 3):
+        y, curve = virtual.cold_start(dataclasses.replace(engine(tmp_path), seed=seed))
+        fires = int(curve[0][0] * virtual.SR)
+        crank, caught, idle = y[int(0.7 * virtual.SR):fires - 2400], y[fires:fires + virtual.SR // 2], y[-3 * virtual.SR:]
+        assert np.std(crank) < 0.35 * np.std(idle) and np.std(caught) > 1.3 * np.std(idle)
+        f, p = signal.welch(crank, virtual.SR, nperseg=8192)
+        band = (f > 250) & (f < 4000)
+        assert (10 * np.log10(p / ndimage.median_filter(p, 61)))[band].max() < 17.0            # four sines stood 21 dB and more above it
+
+
+def test_an_idling_engine_drifts_and_does_not_crackle(tmp_path):
+    y, n = virtual.steady(engine(tmp_path), 800.0, 0.09, "exhaust", 3, 12.0), int(virtual.SR * 120 / 800)
+    low, high = (signal.sosfiltfilt(signal.butter(3, b, "band", fs=virtual.SR, output="sos"), y) for b in ((150, 600), (600, 2000)))
+    cycles = low[:len(low) // n * n].reshape(-1, n)
+    cycles = cycles / np.linalg.norm(cycles, axis=1, keepdims=True)
+    alike = [np.mean(np.sum(cycles[k:] * cycles[:-k], axis=1)) for k in (1, 8)]
+    assert 0.8 < alike[0] < 0.98 and alike[1] < alike[0] - 0.015                                # neighbours are alike, distant cycles less so
+    level = np.sqrt(np.maximum(signal.sosfiltfilt(signal.butter(2, 200, fs=virtual.SR, output="sos"), high ** 2), 0))
+    assert level.max() < 10 ** (16 / 20) * np.median(level)                                     # no pop far above the bed: real idles 10 to 19 dB
 
 
 @pytest.mark.parametrize("old, new, why", [("4: 1.05", "5: 1.05", "every cylinder"), ("rpms: [3000]", "rpms: [300]", "between idle and redline"),

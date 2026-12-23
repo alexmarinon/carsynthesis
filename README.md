@@ -129,16 +129,20 @@ output:
   format: wav           # wav | flac
   level: smooth         # smooth | natural | equal
   tone: natural         # natural | smooth (bring loops whose tone stands out nearer to the rest of the ladder)
-  layers: {second: -3}  # optional: level of each clip layer against the main voice, dB
+  layers: {second: -3}  # optional: level of each clip layer against the main voice, dB; or dB by RPM,
+                        # e.g. {second: {1000: -9, 4000: 0}}: straight lines over ln(RPM), held flat outside
   match_recordings: true  # optional: bring recordings made with different microphones to one tone and level;
                           # or a list of the recordings whose tone the others are brought to
+  variety: 1.5          # optional: seconds of different engine cycles a loop spliced from revs is to hold
+  eq: {1000: 0, 3000: 4}  # optional: dB by Hz laid over every recording after matching, held flat outside
   export: [beamng]      # optional: beamng | sfz | source
 
 derive:
   - position: interior
     from: exhaust
     method: match_eq    # match_eq needs an interior loop at an RPM the exhaust also has (a warm idle
-                        # of each is enough); preset (to interior only) needs none
+                        # of each is enough); preset (to interior only) and yard (exhaust to exterior
+                        # only: the reflections of an open yard, four metres to the side) need none
 ```
 
 Everything about a car that changes the result lives in this file, so a build can always be repeated.
@@ -169,7 +173,12 @@ cars/<slug>/out/
   a volume curve for loops built with `level: equal`. It means something only where the recordings share a
   level (one recording session, or `match_recordings`).
 - Clips with a `layer` make loops of their own, which are blended under the loops of the clips without one: same RPM,
-  same number of engine cycles, turned so the firing pulses line up. Where only one voice has a loop it stands alone.
+  same number of engine cycles, their first engine orders brought into phase so that none cancels. A layer idles where the
+  main voice does. Where only one voice has a loop it stands alone. `cars/subaru_mesh` is an example: real recordings up to
+  4500 rpm, a simulated engine that fades in beneath them and carries on to the redline.
+- `variety`: a rev passes an RPM in a fraction of a second, so its loops are spliced from few engine cycles, and a short
+  pattern that comes round is heard as a machine. This takes in more cycles, from a little further away, and strings them so
+  that each is followed by the one most like its real successor. The price is source material pitched further (more B grades).
 - `tone: smooth` fits how every third-octave band moves over the RPM range and brings each loop most of the way to that
   fit, by a broad curve of at most 8 dB. For ladders built from several cars; one car recorded once does not need it.
 - With `match_recordings: true` the recordings of a position are compared where two of them cover the same RPM
@@ -181,7 +190,8 @@ cars/<slug>/out/
   material of the other throttle state, low tracking confidence, derived, or drawn from a recording
   whose RPM track was flagged and has not been marked `checked`).
 
-The start sample ends at idle; `level_vs_idle_db` in `loops.json` is its level there against the idle loop. Raise the sample by
+The start sample ends at idle: its fade lies where the engine comes down to the RPM of the idle loop, and its loudest peaks
+are eased by up to 6 dB so that the end can sit at the level of that loop. `level_vs_idle_db` in `loops.json` is its level there against the idle loop. Raise the sample by
 that much, or start the idle loop that much quieter, for a crossfade without a step.
 
 ## A car without recordings

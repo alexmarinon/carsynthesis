@@ -34,6 +34,9 @@ FIT_TOLERANCE = 0.06          # deviation range over which the RPM sensitivity o
 FIT_SAMPLES = 8               # the sensitivity keeps harmonics with at least this many samples per period
 MIN_FIT_CYCLES = 6
 MIN_ROTATION = 8              # grains per slot to rotate through; short of that, GRAIN_TOLERANCE counts from the best
+AGAIN = 0.5                   # unlikeness equivalent of having played a cycle once more than the others
+STRAY = 0.05                  # and of the draw that keeps two rounds through the same cycles apart
+VARIETY_REACH = 0.12          # cost beyond that of the best grain accepted for the sake of cfg["variety_s"]
 DIRECTION_PENALTY = 0.08      # deviation equivalent of using material of the other load direction
 LEVEL_CYCLES = 3              # cycles over which a grain's level is measured
 LEVEL_PENALTY = 0.005         # deviation equivalent of each dB between a grain and the source level
@@ -302,10 +305,10 @@ def _set_gains(windows: list[_Window]) -> None:
         w.gain = float(np.clip(level / (w.gain + 1e-12), 1 / limit, limit))
 
 
-def _source_level(tracks: list[_Track], guard: float) -> float:
+def _source_level(tracks: list[_Track], guard: float, reach: float = REACH) -> float:
     """Duration-weighted RMS of all material within reach of the target that matches the load."""
     energy = duration = 0.0
-    for w in _windows(tracks, REACH, guard):
+    for w in _windows(tracks, reach, guard):
         seconds = float(w.track.time_at(w.b) - w.track.time_at(w.a))
         energy += seconds * w.track.rms(w.a, w.b) ** 2
         duration += seconds
@@ -424,12 +427,13 @@ def _quiet_cut(template: np.ndarray, slots: int, sr: int) -> float:
     return float(np.argmin(cost)) / n
 
 
-def _slot_grains(passes: list[_Window], slots: int, cut: float, level: float):
+def _slot_grains(passes: list[_Window], slots: int, cut: float, level: float, wanted: int = 0):
     """Per slot of the cycle: the grains to rotate through, sorted by deviation, and their mean cost.
 
     A grain costs its largest RPM deviation, plus penalties for the wrong load direction and for a
     level away from the source level; it is played at the gain that brings its neighbourhood to that level.
-    Where fewer than MIN_ROTATION grains cost less than GRAIN_TOLERANCE, all within that of the cheapest are kept.
+    Where fewer than MIN_ROTATION grains cost less than GRAIN_TOLERANCE, all within that of the cheapest are kept;
+    where that leaves fewer than `wanted`, further ones of the right load up to VARIETY_REACH above the cheapest.
     """
     chosen, costs = [], []
     for s in range(slots):
@@ -451,10 +455,37 @@ def _slot_grains(passes: list[_Window], slots: int, cut: float, level: float):
         good = sum(g[0] <= GRAIN_TOLERANCE for g in found)
         if good < MIN_ROTATION:
             good = max(MIN_ROTATION, sum(g[0] <= found[0][0] + GRAIN_TOLERANCE for g in found))
-        found = found[:good]
+        more = [g for g in found[good:] if g[3].matches and g[0] <= found[0][0] + VARIETY_REACH]
+        found = found[:good] + more[:max(wanted - good, 0)]
         chosen.append(sorted(found, key=lambda g: g[1]))
         costs.append(np.mean([g[0] for g in found]))
     return chosen, float(np.mean(costs))
+
+
+def _chain_texture(passes: list[_Window], template: np.ndarray, level: float, n_min: int, n_max: int, sr: int, variety_s: float):
+    """Whole cycles in the order of a video texture (Schoedl et al., 2000): each is followed by the one most like its own
+    successor in the recording, among those played least so far. Neighbours stay together where they can, the engine
+    wanders from cycle to cycle as it did, joins fall between cycles that are alike, and nothing comes round in the same
+    order: a short pattern that repeats is heard as a machine."""
+    n = len(template)
+    chosen, _ = _slot_grains(passes, 1, _quiet_cut(template, 1, sr), level, int(np.ceil(variety_s * sr / n)))
+    if chosen is None or len(chosen[0]) < 3:
+        return None
+    grains, turn = chosen[0], np.arange(n) / n
+    unit = lambda x: (x - x.mean()) / (np.linalg.norm(x - x.mean()) + 1e-30)
+    own = np.array([unit(w.track.read(v0 + w.offset + turn)) for _, _, v0, w, _ in grains])
+    after = np.array([unit(w.track.read(v0 + 1.0 + w.offset + turn)) if v0 + 2.0 + w.offset <= w.b else x
+                      for x, (_, _, v0, w, _) in zip(own, grains)])
+    unlike = 1.0 - after @ own.T
+    np.fill_diagonal(unlike, np.inf)
+    rng, used = np.random.default_rng(len(grains)), np.zeros(len(grains))
+    order = [int(np.argmin([g[0] for g in grains]))]
+    while len(order) < n_max:
+        used[order[-1]] += 1
+        order.append(int(np.argmin(unlike[order[-1]] + AGAIN * (used - used.min()) + STRAY * rng.random(len(grains)))))
+    n_cycles = min(range(n_min, n_max + 1), key=lambda k: (unlike[order[k - 1], order[0]], -k))
+    limit = 10 ** (MAX_GAIN_DB / 20)
+    return [_Segment(grains[k][3], grains[k][2], grains[k][2] + 1.0, float(np.clip(grains[k][4], 1 / limit, limit))) for k in order[:n_cycles]]
 
 
 def _chain_grains(passes: list[_Window], template: np.ndarray, level: float, n_min: int, n_max: int, sr: int):
@@ -576,7 +607,7 @@ def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg
     n_max = int(np.floor(cfg["max_s"] * sr / per_cycle))
     tracks = [_Track(c, target_rpm, load, cycle_revs) for c in clips if int(c["sr"]) == sr]
     guard = 2.0 * CROSSFADE_S * sr / per_cycle
-    level = _source_level(tracks, guard)
+    level = _source_level(tracks, guard, cfg.get("reach", REACH))
     if n_max < n_min or level <= 0.0:
         return None
 
@@ -589,9 +620,13 @@ def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg
     if not chain:
         windows = _windows(tracks, GRAIN_REACH, guard) + _windows(tracks, GRAIN_REACH, guard, matches=False)
         template = _align(windows, cycle)
-        chain, slots = _chain_grains(windows, template, level, n_min, n_max, sr)
+        chain, meta = None, {"planner": "texture"}
+        if cfg.get("variety_s"):
+            chain = _chain_texture(windows, template, level, n_min, n_max, sr, cfg["variety_s"])
+        if not chain:
+            chain, slots = _chain_grains(windows, template, level, n_min, n_max, sr)
+            meta = {"planner": "grains", "slots": slots}
         sensitivity = _sensitivity(windows, cycle, level)
-        meta = {"planner": "grains", "slots": slots}
     if not chain:
         return None
     n_cycles = int(round(sum(s.length for s in chain)))

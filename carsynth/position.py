@@ -5,6 +5,7 @@ The EQ is applied in the FFT domain of the periodic loop, so the result stays se
 from __future__ import annotations
 
 import numpy as np
+from scipy import signal
 
 MAX_GAIN_DB = 30.0
 MATCH_LIMIT_DB = 12.0         # matching recordings to each other: a band moves by at most this much against the whole
@@ -111,6 +112,18 @@ def preset_curve(source: str, target: str) -> tuple:
         raise ValueError(f"no generic preset for {source} -> {target}; record at least one {target} clip and use match_eq")
     pts = np.array(PRESETS[key], float)
     return pts[:, 0], pts[:, 1]
+
+
+def yard(loop: np.ndarray) -> np.ndarray:
+    """An exhaust loop as heard four metres to the side in the open yard of the simulated cars: off the ground, off the walls,
+    with their short tail. The loop stays seamless."""
+    from . import virtual
+    spike = np.zeros(1 << 15)
+    spike[0] = 1.0
+    h = virtual._place(spike, (0.0, 0.3, 0.32), np.array(virtual.MIC["exterior"]), 1.0, np.random.default_rng(4), -12.0)
+    h = signal.oaconvolve(h, virtual._even(h))[:len(h)]
+    x = np.tile(np.asarray(loop, np.float64), 1 + int(np.ceil(len(h) / len(loop))))
+    return signal.oaconvolve(x, h)[len(x) - len(loop):len(x)]
 
 
 def apply_curve(loop: np.ndarray, sr: int, freqs: np.ndarray, gain_db: np.ndarray) -> np.ndarray:

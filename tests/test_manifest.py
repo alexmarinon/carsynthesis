@@ -316,3 +316,13 @@ def test_layers_need_a_level_and_clips_and_tone_is_one_of_two(tmp_path):
         (tmp_path / "car.yaml").write_text(text)
         with pytest.raises(manifest.ManifestError, match=why):
             manifest.load(tmp_path)
+
+
+def test_layer_levels_by_rpm_variety_and_eq(tmp_path):
+    body = GOOD.replace("kind: rev,", "kind: rev, layer: second,")
+    out = manifest.load(write_car(tmp_path, body + "output: {layers: {second: {4000: 0, 1000: -9}}, variety: 1.5, eq: {3000: 4, 1000: 0}}\n")).output
+    assert out.layers == {"second": ((1000.0, -9.0), (4000.0, 0.0))} and out.variety_s == 1.5 and out.eq == ((1000.0, 0.0), (3000.0, 4.0))
+    for bad in ("layers: {second: {}}", "layers: {second: {0: -3}}", "layers: {second: -3}, variety: 99", "layers: {second: -3}, eq: {1000: 90}"):
+        (tmp_path / "car.yaml").write_text(body + "output: {" + bad + "}\n")
+        with pytest.raises(manifest.ManifestError, match="output.layers must give"):
+            manifest.load(tmp_path)

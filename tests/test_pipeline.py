@@ -649,3 +649,69 @@ def test_smooth_tone_brings_back_a_loop_that_stands_out_and_hardly_moves_the_res
     man.output.tone = "natural"
     pipeline.apply_tones(man, loops)
     assert all(np.array_equal(lp.audio, k) for lp, k in zip(loops, kept))
+
+
+def test_a_layer_can_change_its_level_with_the_revs():
+    at = ((1000.0, -9.0), (4000.0, 3.0))
+    assert [round(pipeline.layer_level(at, r), 6) for r in (500, 1000, 2000, 4000, 7000)] == [-9, -9, -3, 3, 3]
+    assert pipeline.layer_level(-3.0, 2000) == -3.0
+
+
+def test_blended_voices_lose_no_engine_order(tmp_path):
+    man, clips = layered(tmp_path)
+    a, b = (pipeline.build_position(man, "exhaust", [c], 850.0, [3000.0], {("on", 3000.0): 60})[0][-1] for c in clips)
+    unit = lambda lp: pipeline.replace(lp, audio=lp.audio / np.std(lp.audio))
+    a, b = unit(a), unit(b)
+    both = np.std(a.audio + pipeline.in_step(a, b))
+    lines = lambda lp: np.abs(pipeline.cycle_harmonics(lp.audio, lp.n_cycles, pipeline.STEP_HARMONICS))
+    got = lines(pipeline.blend(a, b, 0.0)) * both
+    assert np.allclose(got, lines(a) + lines(b), rtol=0.02)
+    assert np.isclose(np.std(pipeline.in_step(a, b)), 1.0, rtol=0.02)
+
+
+def test_a_layer_idles_where_the_main_voice_does_and_does_not_set_the_idle(tmp_path):
+    from carsynth.testing import synth_engine as se
+
+    man = car(tmp_path, [("a", "exhaust", "idle"), ("b", "exhaust", "idle")], "output: {rpms: [3000]}")
+    man.clips[1].layer, man.output.layers = "second", {"second": -6.0}
+    man.clips[1].exact = True
+    clips = [recorded(man, i, se.render_steady("i4", r, 0.1, "exhaust", dur=4.0).audio.astype(float), r) for i, r in enumerate((860.0, 780.0))]
+    assert pipeline.idle_target(man, clips) == 860.0
+    loops, _ = pipeline.build_layers(man, "exhaust", clips, 860.0, [3000.0])
+    assert [(lp.load, lp.rpm, lp.sources) for lp in loops] == [("any", 860.0, ["a", "b"])]
+
+
+def test_a_start_ends_at_the_pitch_and_level_of_its_idle():
+    from carsynth import oneshots
+
+    t = np.arange(800) * HOP
+    rpm = np.where(t < 1.0, np.nan, 850 + 900 * np.exp(-(t - 1.0) / 1.5))
+    y = np.random.default_rng(1).standard_normal(int(8 * pipeline.SR)) * 0.1
+    cut = oneshots.extract_start(y, pipeline.SR, t, rpm, None, 850.0)
+    middle = cut["end_s"] - 0.5 * oneshots.FADE_S
+    assert abs(np.interp(middle, t, rpm) / 850.0 - 1.05) < 0.01
+    x = 0.2 * np.sin(np.arange(4 * pipeline.SR) * 0.05)
+    x[:pipeline.SR] *= 6.0
+    gain = oneshots.ride(x, pipeline.SR, 1.0, 0.9)
+    assert np.abs(x * gain).max() <= 0.9 + 1e-9 and np.isclose(gain[-1], 1.0) and gain[0] < 0.8
+
+
+def test_a_yard_keeps_the_loop_seamless_and_its_tilt(good_loop):
+    from carsynth import position, quality
+
+    y, n = good_loop
+    far = position.yard(y)
+    assert len(far) == len(y) and quality.seam_metrics(far, pipeline.SR)["seam_flux_ratio"] < quality.SEAM_WARN
+    fc, a = position.band_spectrum_db(y, pipeline.SR)
+    _, b = position.band_spectrum_db(far, pipeline.SR)
+    low, high = (fc > 80) & (fc < 400), (fc > 1500) & (fc < 6000)
+    assert abs(np.mean((b - a)[low]) - np.mean((b - a)[high])) < 8.0
+
+
+def test_an_eq_is_laid_over_the_recordings(tmp_path):
+    man, clips = layered(tmp_path)
+    man.output.eq = ((500.0, 0.0), (1000.0, 6.0))
+    from carsynth import position
+    fc, a = position.band_spectrum_db(clips[0].y, pipeline.SR)
+    _, b = position.band_spectrum_db(pipeline.equalised(man, clips)[0].y, pipeline.SR)
+    assert np.allclose((b - a)[fc < 350], 0.0, atol=0.3) and np.allclose((b - a)[(fc > 1300) & (fc < 8000)], 6.0, atol=0.3)

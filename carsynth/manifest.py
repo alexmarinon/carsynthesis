@@ -140,11 +140,13 @@ class Output:
     format: str = "wav"
     min_s: float = 2.0
     max_s: float = 4.0
+    variety_s: float = 0.0                      # seconds of different engine cycles a spliced loop is to hold, where the recordings have them
     level: str = "smooth"
     tone: str = "natural"
     peak_dbfs: float = -1.0
     presets: tuple = ()
-    layers: dict = field(default_factory=dict)
+    eq: tuple = ()                              # ((Hz, dB), ...) laid over every recording
+    layers: dict = field(default_factory=dict)  # {layer: dB against the main voice, or ((rpm, dB), ...)}
     match_recordings: bool | tuple = False      # or the recordings whose tone the others are brought to
 
 
@@ -358,7 +360,7 @@ def _load(path: Path) -> Manifest:
         raise ManifestError("car.yaml lists no recording to use (clips is empty, or every clip has use: false)")
     o = raw.get("output") or {}
     _known(o, ("rpms", "spacing", "step", "semitones", "loads", "positions", "loop_seconds", "sample_rate", "bit_depth", "tone",
-               "format", "level", "peak_dbfs", "export", "match_recordings", "layers"), "output")
+               "format", "level", "peak_dbfs", "export", "match_recordings", "layers", "variety", "eq"), "output")
     loop_s = o.get("loop_seconds", [2.0, 4.0])
     loads = o.get("loads", LOADS)
     loads = tuple({True: "on", False: "off"}.get(v, v) if isinstance(v, bool) else str(v)
@@ -378,9 +380,15 @@ def _load(path: Path) -> Manifest:
                  min_s=float(loop_s[0]), max_s=float(loop_s[1]), level=str(o.get("level", "smooth")),
                  peak_dbfs=float(o.get("peak_dbfs", -1.0)), match_recordings=o.get("match_recordings", False))
     try:
-        out.layers = {str(k): float(v) for k, v in (o.get("layers") or {}).items()}
+        out.variety_s = float(o.get("variety", 0.0))
+        out.eq = tuple(sorted((float(f), float(d)) for f, d in (o.get("eq") or {}).items()))
+        out.layers = {str(k): tuple(sorted((float(r), float(d)) for r, d in v.items())) if isinstance(v, dict) else float(v)
+                      for k, v in (o.get("layers") or {}).items()}
+        if not 0.0 <= out.variety_s <= 30.0 or any(f <= 0 or not abs(d) <= 30.0 for f, d in out.eq) or any(v == () or v[0][0] <= 0 for v in out.layers.values() if isinstance(v, tuple)):
+            raise ValueError
     except (AttributeError, TypeError, ValueError):
-        raise ManifestError("output.layers must give each layer its level against the main voice in dB, e.g. {second: -3}") from None
+        raise ManifestError("output.layers must give each layer its level against the main voice in dB, e.g. {second: -3}, or by RPM, "
+                            "e.g. {second: {1000: -9, 4000: 0}}; output.variety is a number of seconds (up to 30), output.eq dB by Hz, e.g. {1000: 0, 3000: 4}") from None
     named = {c.layer for c in clips if c.layer}
     if named != set(out.layers):
         raise ManifestError(f"output.layers names {sorted(out.layers)}, the clips use layer {sorted(named)}; every layer needs both")
@@ -424,8 +432,10 @@ def _load(path: Path) -> Manifest:
                     str(d.get("method", "match_eq")))
         if dv.position not in POSITIONS or dv.source not in POSITIONS:
             raise ManifestError(f"derive[{i}]: positions must be in {POSITIONS}")
-        if dv.method not in ("match_eq", "preset"):
-            raise ManifestError(f"derive[{i}]: method must be match_eq or preset")
+        if dv.method not in ("match_eq", "preset", "yard"):
+            raise ManifestError(f"derive[{i}]: method must be match_eq, preset or yard")
+        if dv.method == "yard" and (dv.source, dv.position) != ("exhaust", "exterior"):
+            raise ManifestError(f"derive[{i}]: yard leads from exhaust to exterior only")
         if dv.method == "preset" and (dv.source, dv.position) not in PRESET_PAIRS:
             raise ManifestError(f"derive[{i}]: there is no preset from {dv.source} to {dv.position} (presets only lead to "
                                 f"interior); record one {dv.position} clip and use match_eq")
@@ -458,13 +468,16 @@ output:
   level: smooth           # smooth | natural | equal
   # tone: smooth          # recordings of different cars: even out the tone from loop to loop
   # match_recordings: true  # recordings of one position made with different microphones or in different places
+  # eq: {{1000: 0, 3000: 4}}  # dB by Hz, laid over every recording after matching
+  # variety: 1.5          # seconds of different engine cycles a spliced loop is to hold: a short pattern does not come round
+  # layers: {{second: {{1000: -9, 4000: 0}}}}   # level of a second voice against the first, dB, or dB by RPM
   # export: [beamng]      # extra packages next to the plain loops: beamng | sfz | source
 
 # derive:                 # fill a microphone position that was not recorded across the RPM range
 #   - position: interior
 #     from: exhaust
 #     method: match_eq    # match_eq needs a clip of that position at an RPM the source also has (a warm idle);
-#                         # preset (to interior only) needs none
+#                         # preset (to interior only) and yard (exhaust to exterior only) need none
 """
 
 

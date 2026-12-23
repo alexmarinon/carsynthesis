@@ -253,3 +253,23 @@ def test_the_steadiest_stretch_of_a_long_idle_is_not_played_twice():
     assert res["meta"]["planner"] == "runs" and res["meta"]["segments"] == 1
     assert res["meta"]["distinct_cycles"] == res["n_cycles"]
 
+
+
+def comes_round(y, n):
+    """Likeness of what differs from the mean cycle with itself some cycles later, at the worst distance."""
+    x = np.interp(np.arange(n * 512) / 512 * len(y) / n, np.arange(len(y) + 1), np.append(y, y[0])).reshape(n, 512)
+    r = x - x.mean(0)
+    r /= np.linalg.norm(r, axis=1, keepdims=True)
+    return max(np.mean([r[i] @ r[(i + k) % n] for i in range(n)]) for k in range(2, n // 2))
+
+
+def test_variety_does_not_let_a_short_pattern_come_round(blips):
+    cfg = {"min_s": 2.0, "max_s": 3.0}
+    plain = loops.build_loop([blips], 3000.0, "off", {}, cfg)
+    mixed = loops.build_loop([blips], 3000.0, "off", {}, {**cfg, "variety_s": 1.5})
+    assert mixed["meta"]["planner"] == "texture" and mixed["meta"]["distinct_cycles"] >= plain["meta"]["distinct_cycles"]
+    assert comes_round(plain["audio"], plain["n_cycles"]) > 0.95 and comes_round(mixed["audio"], mixed["n_cycles"]) < 0.8
+    assert abs(quality.measured_rpm(mixed["audio"], SR, 3000.0) / 3000.0 - 1) < 0.0025
+    assert quality.seam_metrics(mixed["audio"], SR)["seam_flux_ratio"] < quality.SEAM_WARN
+    again = loops.build_loop([blips], 3000.0, "off", {}, {**cfg, "variety_s": 1.5})
+    assert np.array_equal(mixed["audio"], again["audio"])

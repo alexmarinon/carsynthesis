@@ -49,6 +49,11 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    To combine two engines or two sets of recordings into one voice, give the clips of the second a `layer` and set
    its level in `output.layers`. Without layers the builder takes the best material for each loop, so steady loops
    push blips out and only one of the two is heard. `output.tone: smooth` then evens out what is left.
+   Where recordings end below the redline, put a simulated engine beneath them (`carsynth simulate`, then its flac files as
+   a layer, as in `cars/subaru_mesh`): level by RPM, rising towards the point where the recordings end, so that the tone has
+   changed hands before; `match_recordings` led by the real files, the simulated clips in two or three `setup` groups by RPM.
+   Check afterwards that the treble falls towards the top of the spectrum at every RPM, as in the recordings.
+   `output.variety: 1.5` for spliced loops that repeat audibly.
 
    `idle` and `hold` mean the clip sits at an RPM. Their whole length is `on` material, whatever the track
    does from frame to frame, except where a hold steps down from one level to the next (that fall feeds
@@ -233,6 +238,9 @@ from `turbo.yaml`.
 When `virtual.py` changes, measure before listening is asked of anyone: energy that repeats every cycle against energy
 that does not, likeness of neighbouring cycles, the third-octave shape and bands that stay loud or quiet at every RPM, beside the same figures of recorded exhausts
 (`tests/test_virtual.py` holds the ranges). Too much repetition sounds like a chip, too little like wind.
+Real cars are dark: at idle a turbo-back Subaru has only about a ten-thousandth of its energy above 1 kHz. Surplus treble is what the ear calls pixelated, and
+it shows first where no hum covers it: start-up, idle, low revs. Real cycles also drift: neighbours are more alike than cycles
+eight apart. A start cranks well below the idle in level and jumps by 8 dBA or more when it catches.
 
 ## Rules
 
