@@ -1,3 +1,4 @@
+import dataclasses
 import json
 
 import numpy as np
@@ -891,3 +892,59 @@ def test_loops_stay_below_full_scale_at_the_rate_they_are_written_at(tmp_path, o
     loops = [pipeline.Loop("exhaust", "on", 3000.0, y, 25, 1.0, 0.0, ["x"])]
     pipeline.apply_levels(man, loops)
     assert np.abs(pipeline.export._resample_loop(loops[0].audio, pipeline.SR, 22050 if "rate" in output else 44100)).max() <= 1.0
+
+
+def test_a_draft_is_made_only_for_a_moving_clip_whose_track_is_in_doubt(tmp_path, monkeypatch):
+    man = car(tmp_path, [("revs", "exhaust", "rev"), ("still", "exhaust", "idle")])
+    monkeypatch.setattr(pipeline.rpm_tracker, "draft_guide", lambda *_: (np.arange(100) * 0.02, np.full(100, 2000.0)))
+    file = tmp_path / "work" / "revs.guide.yaml"
+
+    def draft(name="revs", conf=1.0, doubts=(), **clip):
+        tr = tracked(man, name, flat(2000, 2))
+        tr.conf[:], tr.clip = conf, dataclasses.replace(tr.clip, **clip)
+        tr.doubts = pipeline.clip_warnings(man, tr)[1] + list(doubts)
+        return pipeline.draft_guide(man, tr)
+
+    ambiguous = pipeline.rpm_tracker._warnings({"alternatives": [{"extra_cost": 0.0, "rpm_factor": 0.5}]}, {"kind": "rev"})
+    assert draft() == [] and not file.exists()
+    assert draft(conf=0.6) and file.exists()
+    assert draft() == [] and not file.exists()                      # one that is no longer called for goes
+    assert draft(doubts=ambiguous)
+    assert draft(rpm_min=1000.0, rpm_max=1200.0) and draft(rpm_min=1800.0, rpm_max=2200.0) == []
+    given = {"anchors": [(0.5, 2100.0), (60.0, 9000.0)]}            # the second lies past the end of the clip
+    points = draft(conf=0.6, **given)
+    assert [0.5, 2100.0] in points and points[-1][0] < 2.1
+    for settled in ({"guide": True, **given}, {"exact": True, **given}, {"checked": True}):
+        assert draft(doubts=ambiguous, **settled) == []
+    assert draft("still", doubts=ambiguous) == []
+
+
+def test_a_draft_can_be_pasted_as_a_guide_and_changes_no_loop(tmp_path, monkeypatch):
+    import soundfile as sf
+    import yaml
+
+    from carsynth.testing import synth_engine as se
+
+    r = se.render_case("boxer4", "rev", "interior", seed=2, peaks=(0.5, 0.9))
+    (tmp_path / "raw").mkdir()
+    sf.write(tmp_path / "raw" / "revs.wav", r.audio.astype(np.float32), se.SR)
+    spec = ("car: {name: Test Car}\nengine: {layout: boxer4, idle_rpm: 800, redline_rpm: 6800}\n"
+            "output: {rpms: [1500, 3000]}\nclips:\n  - file: raw/revs.wav\n    position: interior\n    kind: rev\n    trim: [0.30041, 5.5]\n")
+    (tmp_path / "car.yaml").write_text(spec)
+    file = tmp_path / "work" / "revs.guide.yaml"
+    res = pipeline.build(manifest.load(tmp_path), tmp_path / "with")
+    assert file.exists() and f"work/{file.name}" in (tmp_path / "with" / "report.html").read_text()
+    monkeypatch.setattr(pipeline, "DRAFT_KINDS", ())
+    text = file.read_text()
+    without = pipeline.build(manifest.load(tmp_path), tmp_path / "without")
+    assert not file.exists() and f"work/{file.name}" not in (tmp_path / "without" / "report.html").read_text()
+    names = sorted(p.name for p in (tmp_path / "with" / "loops").rglob("*.wav"))
+    assert names and names == sorted(p.name for p in (tmp_path / "without" / "loops").rglob("*.wav"))
+    for a in (tmp_path / "with" / "loops").rglob("*.wav"):
+        assert a.read_bytes() == (tmp_path / "without" / a.relative_to(tmp_path / "with")).read_bytes()
+    assert [(lp.grade, lp.reasons) for lp in res["loops"]] == [(lp.grade, lp.reasons) for lp in without["loops"]]
+    (tmp_path / "car.yaml").write_text(spec + text)
+    clip = manifest.load(tmp_path).clips[0]
+    assert clip.guide and clip.anchors == [tuple(p) for p in yaml.safe_load(text)["anchors"]]
+    at, value = np.array(clip.anchors).T
+    assert (np.abs(value / r.rpm[(at * se.SR).astype(int)] - 1.0) < 0.05).mean() > 0.9

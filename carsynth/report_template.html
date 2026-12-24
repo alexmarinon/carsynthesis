@@ -9,23 +9,23 @@
 .viz-root {
   --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
   --border: rgba(11,11,11,0.10); --wash: rgba(11,11,11,0.05);
-  --s1: #257de0; --s2: #f47230; --track: #cce3fd;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --track: #cce3fd;
   --good: #0aac23; --warn: #fbb315; --serious: #f18a59; --crit: #dc3c3d;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
     --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --grid: #303030; --axis: #474747;
     --border: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.07);
-    --s1: #338ced; --s2: #e76624; --track: #0e3d7e;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --track: #0e3d7e;
   }
 }
 :root[data-theme="dark"] .viz-root {
   --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --grid: #303030; --axis: #474747;
   --border: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.07);
-  --s1: #338ced; --s2: #e76624; --track: #0e3d7e;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --track: #0e3d7e;
 }
 * { box-sizing: border-box; }
-body { margin: 0; }
+body { margin: 0; overflow-wrap: break-word; }
 .viz-root { background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   min-height: 100vh; padding: 24px 16px 64px; }
 .wrap { max-width: 1120px; margin: 0 auto; }
@@ -62,7 +62,9 @@ input[type=range] { flex: 1; min-width: 160px; accent-color: var(--s1); }
 .pedal.down { background: var(--s1); color: #fff; border-color: var(--s1); }
 .hint { color: var(--ink2); font-size: 12px; }
 .mix { display: flex; gap: 14px; flex-wrap: wrap; color: var(--ink2); font-size: 12px; margin-top: 6px; }
+.mix, .warnlist { overflow-wrap: anywhere; }
 .key { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; border-radius: 1px; }
+.key.dash { width: 26px; height: 3px; background: repeating-linear-gradient(90deg, var(--s3) 0 6px, transparent 6px 10px); }
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
 th { color: var(--ink2); font-weight: 500; font-size: 12px; position: sticky; top: 0; background: var(--surface); }
@@ -149,7 +151,7 @@ details > summary { cursor: pointer; color: var(--ink2); margin-top: 6px; }
 
   <section class="card">
     <h2>RPM tracking per recording</h2>
-    <p class="sub">The line is the firing frequency implied by the tracked RPM. It should sit on one of the strongest ridges of the spectrogram (dark on a light page, bright on a dark page) for the whole clip. Times count from the start of the file; rings mark the anchors given in car.yaml.</p>
+    <p class="sub">The line is the firing frequency implied by the tracked RPM. It should sit on one of the strongest ridges of the spectrogram (dark on a light page, bright on a dark page) for the whole clip. Times count from the start of the file; rings mark the anchors given in car.yaml. A dashed line is a draft of the RPM curve for a clip whose track is in doubt: no loop is made from it. Idle, steady and driving clips have a second picture of the low end over a longer window, in which the single lines of the engine cycle stand apart: the ticks mark where the tracked RPM puts them (long: firing lines). Every line should have a tick; when every other tick has no line, the true RPM may be twice as high.</p>
     <div id="clips"></div>
   </section>
 </div></div>
@@ -611,11 +613,11 @@ function drawCoverage() {
 })();
 
 /* ---------- clips ---------- */
-function drawClip(clip, host) {
+function drawClip(clip, host, low = false) {
   host.replaceChildren();
-  const W = 1000, H = 300, ml = 46, mr = 10, mt = 8, mb = 26;
+  const W = 1000, H = low ? 420 : 300, ml = 46, mr = 10, mt = 8, mb = 26;
   const pw = W - ml - mr, ph = H - mt - mb;
-  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `Spectrogram and tracked firing frequency for ${clip.file}` });
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${low ? "Low end of the spectrogram, engine cycle lines" : "Spectrogram"} and tracked firing frequency for ${clip.file}` });
   const stops = rampStops();
   const img = new Image();
   img.onload = () => {
@@ -629,13 +631,13 @@ function drawClip(clip, host) {
     c2.putImageData(id, 0, 0);
     image.setAttribute("href", cv.toDataURL());
   };
-  img.src = "data:image/png;base64," + clip.spec_png_b64;
+  img.src = "data:image/png;base64," + (low ? clip.cycle_png_b64 : clip.spec_png_b64);
   const image = svgEl("image", { x: ml, y: mt, width: pw, height: ph, preserveAspectRatio: "none" });
   svg.append(image);
-  const dur = clip.duration, fmax = clip.spec_fmax;
+  const dur = clip.duration, fmax = low ? clip.cycle_fmax : clip.spec_fmax;
   const X = (t) => ml + pw * t / dur, Y = (f) => mt + ph * (1 - f / fmax);
   const axis = svgEl("g", { class: "axis" });
-  const fstep = fmax > 1200 ? 500 : fmax > 500 ? 200 : 100;
+  const fstep = fmax > 1200 ? 500 : fmax > 500 ? 200 : low ? 50 : 100;
   for (let f = 0; f <= fmax; f += fstep) {
     axis.append(svgEl("text", { x: ml - 6, y: Y(f) + 4, "text-anchor": "end" }, f === 0 ? "0 Hz" : String(f)));
   }
@@ -644,15 +646,32 @@ function drawClip(clip, host) {
   for (let t = Math.ceil(t0 / tstep) * tstep; t <= t0 + dur; t += tstep) axis.append(svgEl("text", { x: X(t - t0), y: H - 8, "text-anchor": "middle" }, t + " s"));
   svg.append(axis);
   const k = clip.firing_per_rpm;
-  let d = "", pen = false;
-  clip.track.t.forEach((t, i) => {
-    const r = clip.track.rpm[i];
-    if (r === null || r * k > fmax) { pen = false; return; }
-    d += `${pen ? "L" : "M"}${X(t).toFixed(1)},${Y(r * k).toFixed(1)}`;
-    pen = true;
-  });
-  svg.append(svgEl("path", { d, fill: "none", stroke: "var(--surface)", "stroke-width": 5, "stroke-linejoin": "round", "stroke-linecap": "round", opacity: 0.9 }));
-  svg.append(svgEl("path", { d, fill: "none", stroke: "var(--s2)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  const line = (points, style) => {
+    let d = "", pen = false;
+    points.forEach(([t, r]) => {
+      if (r === null || r * k > fmax) { pen = false; return; }
+      d += `${pen ? "L" : "M"}${X(t).toFixed(1)},${Y(r * k).toFixed(1)}`;
+      pen = true;
+    });
+    svg.append(svgEl("path", { d, fill: "none", stroke: "var(--surface)", "stroke-width": 5, "stroke-linejoin": "round", "stroke-linecap": "round", opacity: 0.9 }));
+    svg.append(svgEl("path", { d, fill: "none", "stroke-width": 2, "stroke-linejoin": "round", ...style }));
+  };
+  const comb = (i) => {
+    let d = "";
+    const x = X(clip.track.t[i]), step = clip.track.rpm[i] * clip.cycle_per_rpm, every = Math.round(k / clip.cycle_per_rpm);
+    for (let n = 1; step > 0 && n * step <= fmax; n++) {
+      const w = n % every ? 7 : 14;
+      d += `M${(x - w).toFixed(1)},${Y(n * step).toFixed(1)}h${2 * w}`;
+    }
+    return d;
+  };
+  line(clip.track.t.map((t, i) => [t, clip.track.rpm[i]]), { stroke: "var(--s2)", "stroke-linecap": "round" });
+  if (clip.draft.length) line(clip.draft, { stroke: "var(--s3)", "stroke-width": 2.5, "stroke-dasharray": "8 5" });
+  const seen = clip.track.t.map((_, i) => i).filter((i) => clip.track.rpm[i]);
+  if (low && seen.length) for (const q of [0.1, 0.5, 0.9]) {
+    const d = comb(seen[Math.floor(q * seen.length)]);
+    svg.append(svgEl("path", { d, stroke: "var(--surface)", "stroke-width": 3.5 }), svgEl("path", { d, stroke: "var(--s2)", "stroke-width": 1.5 }));
+  }
   (clip.anchors || []).forEach(([t, r]) => {
     if (t < 0 || t > dur || r * k > fmax) return;
     svg.append(svgEl("circle", { cx: X(t), cy: Y(r * k), r: 6, fill: "none", stroke: "var(--surface)", "stroke-width": 4 }));
@@ -660,7 +679,8 @@ function drawClip(clip, host) {
   });
   const cross = svgEl("line", { y1: mt, y2: mt + ph, stroke: "var(--ink)", "stroke-width": 1, visibility: "hidden" });
   const dot = svgEl("circle", { r: 4.5, fill: "var(--s2)", stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden" });
-  svg.append(cross, dot);
+  const ticks = svgEl("path", { stroke: "var(--ink)", "stroke-width": 1.5, visibility: "hidden" });
+  svg.append(cross, ticks, dot);
   const plot = el("div", { class: "plot" });
   const tip = el("div", { class: "tip" });
   plot.append(svg, tip);
@@ -674,9 +694,13 @@ function drawClip(clip, host) {
     cross.setAttribute("x1", X(t)); cross.setAttribute("x2", X(t)); cross.setAttribute("visibility", "visible");
     if (r !== null && r * k <= fmax) { dot.setAttribute("cx", X(t)); dot.setAttribute("cy", Y(r * k)); dot.setAttribute("visibility", "visible"); }
     else dot.setAttribute("visibility", "hidden");
+    ticks.setAttribute("d", low && r ? comb(idx) : ""); ticks.setAttribute("visibility", "visible");
+    const next = clip.draft.findIndex((p) => p[0] >= t), a = clip.draft[next - 1], b = clip.draft[next];
+    const draft = !b ? null : a ? a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]) : b[1];
     tip.replaceChildren(el("b", {}, r === null ? "not running" : fmt(r) + " rpm"),
       el("span", {}, `at ${fmt(t + t0, 2)} s`),
-      el("span", {}, r === null ? "" : `firing ${fmt(r * k, 1)} Hz`),
+      el("span", {}, r === null ? "" : `firing ${fmt(r * k, 1)} Hz${low ? `, cycle ${fmt(r * clip.cycle_per_rpm, 2)} Hz` : ""}`),
+      el("span", {}, draft === null ? "" : `draft ${fmt(draft)} rpm`),
       el("span", {}, `confidence ${fmt(clip.track.conf[idx], 2)}`));
     tip.style.display = "block";
     const box = plot.getBoundingClientRect();
@@ -684,8 +708,8 @@ function drawClip(clip, host) {
     tip.style.left = Math.min(box.width - 150, Math.max(0, px + 12)) + "px";
     tip.style.top = "10px";
   };
-  const hide = () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); };
-  hit.addEventListener("pointermove", (e) => {
+  const hide = () => { tip.style.display = "none"; [cross, dot, ticks].forEach((n) => n.setAttribute("visibility", "hidden")); };
+  for (const type of ["pointermove", "pointerdown"]) hit.addEventListener(type, (e) => {
     const box = svg.getBoundingClientRect();
     const t = ((e.clientX - box.left) / box.width * W - ml) / pw * dur;
     const dtFrame = clip.track.t[1] - clip.track.t[0];
@@ -728,7 +752,18 @@ const clipHosts = [];
     const range = clip.rpm_min === null ? "no running engine found" : `${fmt(clip.rpm_min)}–${fmt(clip.rpm_max)} rpm`;
     box.append(el("p", { class: "sub" }, `${fmt(clip.duration, 1)} s · tracked ${fmt(clip.voiced_pct)} % of the clip${clip.guide_pct >= 1 ? ` (${fmt(clip.guide_pct)} % of the clip taken from the guide)` : ""} · ${range} · mean confidence ${fmt(clip.mean_conf, 2)}`));
     const host = el("div");
+    if (clip.draft.length) {
+      const keys = el("div", { class: "mix" });
+      for (const [cls, style, text] of [["key", "background: var(--s2)", "tracked RPM, used for the loops"], ["key dash", "", `draft of a guide, used for no loop (work/${clip.id}.guide.yaml)`]]) {
+        const item = el("span");
+        item.append(el("span", { class: cls, style }), document.createTextNode(text));
+        keys.append(item);
+      }
+      box.append(keys);
+    }
     box.append(host);
+    const low = clip.cycle_png_b64 ? el("div", { style: "margin-top: 8px" }) : null;
+    if (low) box.append(low);
     if (clip.warnings && clip.warnings.length) {
       const ul = el("ul", { class: "warnlist" });
       clip.warnings.forEach((w) => ul.append(el("li", {}, w)));
@@ -736,10 +771,11 @@ const clipHosts = [];
     }
     box.append(clipTable(clip));
     $("clips").append(box);
-    clipHosts.push([clip, host]);
+    clipHosts.push([clip, host, false]);
+    if (low) clipHosts.push([clip, low, true]);
   }
 })();
-function redraw() { drawCoverage(); clipHosts.forEach(([c, h]) => drawClip(c, h)); }
+function redraw() { drawCoverage(); clipHosts.forEach(([c, h, low]) => drawClip(c, h, low)); }
 redraw();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
 new MutationObserver(redraw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });

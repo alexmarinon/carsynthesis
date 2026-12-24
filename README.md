@@ -275,7 +275,10 @@ below it at 1.5 to 4 kHz, and neighbouring cycles are 0.8 alike (an exact copy i
    using the cylinder count, the stated idle and redline, the kind of clip, and how the period behaves
    when the loudest harmonic changes. Hearing a drummer without a metronome is the same problem: the
    pattern repeats whether they play quarter notes or eighths, and a tempo hint settles it. That hint is
-   `idle_rpm` for most clips, `rpm_hint` or `anchors` when a clip stands alone.
+   `idle_rpm` for most clips, `rpm_hint` or `anchors` when a clip stands alone. Where the track of a moving
+   clip is in doubt, a second method drafts the RPM curve for a person to correct: it scores every RPM by the
+   lines the engine cycle would put into the spectrum and takes the best path through the clip. The draft is
+   a dashed line in the report and a file, `work/<clip>.guide.yaml`; no loop is built from it.
 2. **Loop building** (`carsynth/loops.py`). Each recording is re-read on a crank-angle grid instead of a
    time grid, which is the audio version of re-timing film so that a wheel turns at constant speed: the
    pitch becomes exactly the target RPM. Stretches near the target are lined up on the engine cycle and
@@ -322,6 +325,14 @@ one real four-cylinder car with known RPM (`bench/README.md` has the tables and 
   frames of simulated revs and sweeps are tracked wrong, against 9.2 % unaided. On real audio the guide has
   to be read off the spectrum, and a guide at a wrong whole ratio is followed like a right one: a guided clip
   stays at grade B until its overlay has been checked.
+- **A draft of that guide.** On ten passages of real cars whose curve was read by hand (free revs, a coast, a
+  drive-by), 76 % of the frames of the draft lie within 5 % of that curve (44 % and 45 % on two V8 revs), against
+  23 % of the tracker's. Four of the ten were used to set the method up and the others were seen before its last
+  change, so expect less of a new car; the figures come from one-off scoring, not from `bench/`. It saves much of the reading, not the looking: whole stretches can lie at
+  half or twice the RPM or at another ratio, at idle and in the revs of V8s, V12s and odd-firing V6s, in simulation
+  also of straight sixes with a split manifold, singles and unevenly firing parallel twins. Where the tracker holds
+  an engine it is the more exact of the two, and it alone decides the RPM of the loops. No draft is made where the
+  tracker is wrong without a doubt, as on some revs of boxers and cross-plane V8s.
 
 Limits to know about:
 

@@ -46,6 +46,9 @@ SPAN_GAP_S = 0.2              # low-confidence spans closer than this are listed
 HINT_PINS = 1.4               # an rpm_hint whose max is under this many times its min (with HINT_SLACK either side,
                               # under 1.5) cannot hold two readings of a clip, so it states one
 VOLUME_SHARE = 0.45           # of the loudness range of the real engine that Loop.volume keeps: a car is 40 dB louder at the redline than at idle
+DRAFT_KINDS = ("rev", "sweep", "pull", "coast", "limiter", "driving")     # clips in which the RPM moves: these get a
+DRAFT_CONF = 0.75             # draft of a guide when their mean confidence is below this or with one of these doubts
+DRAFT_DOUBTS = ("engine order is ambiguous", "leaves the stated rpm_hint")
 LOAD_WORD = {"on": "on throttle", "off": "off throttle", "any": "idle"}
 
 
@@ -61,6 +64,7 @@ class Tracked:
     doubts: list = field(default_factory=list)
     masks: dict = field(default_factory=dict, repr=False)
     filled: np.ndarray | None = None        # frames of a guided clip that carry the guide's RPM, not a followed one
+    draft: list = field(default_factory=list)       # points of a drafted guide, for a person: no loop uses it
 
     @property
     def followed(self) -> np.ndarray:
@@ -217,6 +221,35 @@ def track_clip(man: Manifest, clip: Clip, use_cache: bool = True) -> Tracked:
     if tr.doubts and clip.checked:
         tr.warnings.append("Marked checked in car.yaml: loops from this clip are not downgraded for the warnings above.")
     return tr
+
+
+def draft_guide(man: Manifest, tr: Tracked) -> list:
+    """[[time_s, rpm], ...] from the start of the clip: a draft of the RPM curve of a moving clip whose track is in
+    doubt, also written to work/<clip id>.guide.yaml as anchors to correct and paste. Empty where none is needed."""
+    clip, ok = tr.clip, np.isfinite(tr.rpm)
+    path = man.root / "work" / f"{clip.id}.guide.yaml"
+    doubted = (not ok.any() or np.mean(tr.conf[ok]) < DRAFT_CONF
+               or any(s in d for d in tr.doubts for s in DRAFT_DOUBTS))
+    given = [[t - clip.start, r] for t, r in clip.anchors if t - clip.start <= len(tr.y) / SR]
+    points = []
+    if doubted and clip.kind in DRAFT_KINDS and not (clip.exact or clip.guide or clip.checked):
+        hints = {**clip_hints(man, clip), "anchors": given}
+        points = rpm_tracker.guide_points(*rpm_tracker.draft_guide(tr.y, SR, hints))
+    if not points:
+        path.unlink(missing_ok=True)
+        return []
+    near = rpm_tracker.DRAFT_POINT_S / 2
+    points = sorted(given + [p for p in points if all(abs(p[0] - t) > near for t, _ in given)])
+    rows = [f"[{round(t + clip.start, 6)}, {r:g}]" for t, r in points]
+    rows = (",\n" + " " * 14).join(", ".join(rows[i:i + 8]) for i in range(0, len(rows), 8))
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"# Draft of the RPM curve of {clip.label}: a first guess, used for no loop.\n"
+                    "# All or part of it may lie at half or twice the RPM or at another wrong ratio. Compare it\n"
+                    "# with the spectrogram (dashed line in out/report.html), correct it, and put it into the clip\n"
+                    "# in car.yaml in place of its anchors; every run writes this file anew. Set checked: true only\n"
+                    "# after a look at the rebuilt report.\n"
+                    f"    anchors: [{rows}]\n    guide: true\n", encoding="utf-8")
+    return points
 
 
 def clip_warnings(man: Manifest, tr: Tracked) -> tuple:
@@ -1087,6 +1120,11 @@ def advice(man: Manifest, tracked: list, positions: list, idle: float, targets: 
     asked = man.output.rpms != "auto"
     wanted = positions if man.output.positions == "auto" else man.output.positions
     filled = {d.position for d in man.derive}
+    for t in tracked:
+        if t.draft:
+            tips.append(f"{_short(t.clip)}: the RPM track is in doubt. work/{t.clip.id}.guide.yaml holds a draft of "
+                        "its curve (dashed in the report): correct it against the spectrogram, then use it as "
+                        "anchors with guide: true.")
     for pos in positions:
         mine = [t for t in tracked if t.clip.position == pos]
         if not mine or pos not in wanted:
@@ -1129,12 +1167,15 @@ def report_data(man: Manifest, tracked: list, loops: list, idle: float, targets:
     for t in tracked:
         ok = np.isfinite(t.rpm)
         top = float(np.percentile(t.rpm[ok], 99.5)) if ok.any() else eng.redline_rpm * 0.5
+        top = max([top] + [r for _, r in t.draft])
         fmax = float(np.clip(np.ceil(1.7 * firing_per_rpm * top / 100.0) * 100.0, 400.0, 3000.0))
         clips.append({
             "id": t.clip.id, "file": t.clip.label, "position": t.clip.position, "kind": t.clip.kind,
             "duration": len(t.y) / SR, "t0": t.clip.start, "anchors": [[a - t.clip.start, r] for a, r in t.clip.anchors],
             "track": report.thin_track(t.times, t.rpm, t.conf),
             "spec_png_b64": report.spectrogram_png_b64(t.y, SR, fmax), "spec_fmax": fmax, "firing_per_rpm": firing_per_rpm,
+            "cycle_png_b64": report.cycle_png_b64(t.y, SR) if t.clip.kind in ("idle", "hold", "driving") else None,
+            "cycle_fmax": report.CYCLE_FMAX, "cycle_per_rpm": 1.0 / (60.0 * eng.cycle_revs), "draft": t.draft,
             "voiced_pct": float(100 * ok.mean()), "guide_pct": float(100 * (ok & ~t.followed).mean()), "rpm_min": float(np.min(t.rpm[ok])) if ok.any() else None,
             "rpm_max": float(np.max(t.rpm[ok])) if ok.any() else None,
             "mean_conf": float(np.mean(t.conf[ok])) if ok.any() else 0.0, "warnings": t.warnings,
@@ -1174,6 +1215,7 @@ def analyse(man: Manifest, use_cache: bool = True) -> list:
             continue
         log(f"tracking {clip.label} ({clip.position}, {clip.kind})")
         t = track_clip(man, clip, use_cache)
+        t.draft = draft_guide(man, t)
         ok = np.isfinite(t.rpm)
         rng = f"{np.min(t.rpm[ok]):.0f}-{np.max(t.rpm[ok]):.0f} rpm" if ok.any() else "engine not found"
         share = f"tracked {100 * ok.mean():.0f} %"
@@ -1188,7 +1230,7 @@ def analyse(man: Manifest, use_cache: bool = True) -> list:
             log(f"  WARNING {w}")
         tracked.append(t)
     work = man.root / "work"
-    for old in work.glob("*.npz") if work.is_dir() else ():        # a part's id holds its trim: an edited trim leaves a file
+    for old in [*work.glob("*.npz"), *work.glob("*.guide.yaml")]:       # an edited trim gives a part a new id
         if old.name.split(".")[0] not in {c.id for c in man.clips}:
             old.unlink()
     return tracked

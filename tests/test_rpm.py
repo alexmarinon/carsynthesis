@@ -377,3 +377,42 @@ def test_a_guided_cold_start_is_not_tracked_before_the_engine_fires():
     run = r.state[idx] == 2
     assert np.isfinite(res["rpm"][run]).mean() > 0.9 and not np.isfinite(res["rpm"][~run]).any()
     assert wrong_pct(res, r) < 2.0
+
+
+@pytest.fixture(scope="module")
+def lost():
+    """A rev of a boxer heard in the cabin, which the tracker reads at a wrong engine order most of the time."""
+    e = se.ENGINES["boxer4"]
+    hints = {"cylinders": 4, "layout": "boxer4", "idle_rpm": e.idle_rpm, "redline_rpm": e.redline_rpm, "kind": "rev"}
+    return se.render_case("boxer4", "rev", "interior", seed=2, peaks=(0.5, 0.9)), hints
+
+
+def test_a_draft_follows_a_rev_the_tracker_loses(lost):
+    r, hints = lost
+    y = r.audio.astype(float)
+    assert wrong_pct(rpm.track(y, SR, hints), r) > 50.0
+    times, draft = rpm.draft_guide(y, SR, hints)
+    assert wrong_pct({"times": times, "rpm": draft}, r) < 10.0
+    points = np.array(rpm.guide_points(times, draft))
+    line = np.exp(np.interp(times, points[:, 0], np.log(points[:, 1])))
+    assert (np.abs(np.log(line / draft)) < 0.03).mean() > 0.95 and len(points) < 8 * times[-1]
+    assert np.diff(points[:, 0]).min() > 0.0 and np.diff(points[:, 0]).max() < 0.51
+
+
+def test_anchors_and_a_stated_range_pin_the_draft(lost):
+    r, hints = lost
+    y = r.audio.astype(float)
+    anchors = [[t, 0.5 * float(r.rpm[int(t * SR)])] for t in (2.0, 2.5)]
+    times, draft = rpm.draft_guide(y, SR, dict(hints, anchors=anchors))
+    for t, v in anchors:
+        assert abs(draft[np.argmin(np.abs(times - t))] / v - 1.0) < 0.05
+    times, draft = rpm.draft_guide(y, SR, dict(hints, rpm_min=1000.0, rpm_max=2000.0))
+    assert draft.min() >= 949.0 and draft.max() <= 2101.0
+
+
+def test_a_draft_of_silence_or_of_next_to_nothing_is_empty_or_harmless():
+    for y in (np.zeros(0), np.zeros(SR), np.full(SR, np.nan)):
+        times, draft = rpm.draft_guide(y, SR, dict(HINTS, kind="rev"))
+        assert len(times) == len(draft) and not np.isfinite(draft).any() and rpm.guide_points(times, draft) == []
+    times, draft = rpm.draft_guide(np.random.default_rng(0).standard_normal(SR // 20), SR, dict(HINTS, kind="rev"))
+    assert np.isfinite(draft).all() and len(rpm.guide_points(times, draft)) == 2

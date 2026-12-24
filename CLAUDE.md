@@ -108,11 +108,13 @@ do not process real recordings until it prints `SELFTEST PASSED`.
 
    A guide is for recordings the tracker cannot hold even with anchors (audio from videos, rooms and
    exhausts with a strong fixed resonance) whose RPM can be read off the spectrum instead: in a steady
-   stretch the spacing of neighbouring harmonics is the engine-cycle frequency (RPM / 120 for a four-stroke),
+   stretch the spacing of neighbouring harmonics is the engine-cycle frequency (RPM / 120 for a four-stroke;
+   the second picture of the clip in the report shows them, see step 3),
    and through a rev the firing line (RPM x cylinders / 120 Hz) can be followed frame by frame once a steady
    stretch has shown which line it is. At an anchor the guide must be nearer the truth than half the step
    to the next engine order: within about 10 % for a four-cylinder, 6 % for an eight, 3 % for a twelve.
-   Give a point every 0.1-0.2 s through quick blips and a few on slow or steady stretches. A guide that is
+   Give a point every 0.1-0.2 s through quick blips and a few on slow or steady stretches; start from the
+   draft that `analyse` writes (step 3). A guide that is
    off by one order or by a whole ratio is followed without complaint, and none of the tracker's own
    checks of the engine order apply to a guided clip, so it is held in doubt until it is `checked`, and
    what the guide rests on belongs in the clip's `notes`.
@@ -131,6 +133,16 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    spectrogram the orange line must sit on one of the strongest ridges for the whole clip (ridges are dark
    on a light page, which is what a screenshot shows, and bright on a dark page); anchors show as rings
    on it.
+   An idle, hold or driving clip has a second picture below the first, up to 300 Hz over a window of 0.6 s, in
+   which the lines of the single engine cycle stand apart (the first one smears them into bands). They lie at
+   multiples of RPM / 120 for a four-stroke. The orange ticks mark where the tracked RPM puts them, the long ones
+   being the firing lines; pointing at the picture shows them at that time. Every line must have a tick: lines
+   without one mean the RPM is too high (twice, when every other line has none). Ticks without a line mean it is too
+   low when every other tick falls in a gap all the way up; single ones prove nothing, as the lines between two
+   firing lines are faint on an engine that fires evenly into short, equal pipes. To read the RPM yourself, divide the
+   distance of two clear lines by the number of steps between them and multiply by 120. Where the RPM moves, the upper
+   lines blur first.
+
    Confidence says how clearly the sound repeats, not whether the engine order is right, so a confident
    track can still be a whole-number ratio off. Act on every `WARNING`:
 
@@ -179,6 +191,24 @@ do not process real recordings until it prints `SELFTEST PASSED`.
      ("taken as engine not running"); if the engine was running there and only the level changed, that
      stretch is simply not used.
    - a `trim` on a `cold_start` clip that cuts the starter away also cuts it from the engine-start sample.
+
+   For a rev, sweep, pull, coast, limiter or driving clip whose engine order is ambiguous, whose mean confidence is
+   below 0.75 or whose track leaves the stated `rpm_hint`, `analyse` and `build` also draft the RPM curve in another
+   way, from all lines of the spectrum at once. It is the dashed line in the report and stands in
+   `work/<clip id>.guide.yaml` as anchors; an advice line names the file. No loop, grade or track uses it. It is a
+   first guess and no more:
+
+   1. Compare the dashed line with the spectrogram from start to end: it must follow the firing line. The usual faults
+      are a stretch at half or twice the RPM (any engine at idle, V6 and V12 also in the revs) or at another ratio (a
+      V8 at 3/8 or 5/8), a peak cut short, and an idle up to 10 % off.
+   2. An `rpm_hint` bounds the draft and an anchor holds it 0.2 s either side, so neither cures a long wrong stretch.
+      One that is off by the same ratio from end to end is put right by multiplying its points by that ratio.
+   3. Copy its `anchors:` and `guide: true` into the clip, correct the points that are off, and say in `notes` what
+      the curve rests on. Correct the copy: the file is written anew by every run, and goes once the clip has a guide.
+   4. Rebuild, look at the orange line, which now follows the guide, and only then set `checked: true`.
+
+   Never paste a draft without looking. A guide switches the tracker's own checks off. Where the tracker is wrong and
+   sure of itself there is no draft, so the overlay of every rev has to be looked at all the same.
 
    Re-run `analyse` until the tracks are right. Loops built on a wrong track are wrong in pitch and cannot be
    rescued later.
@@ -271,7 +301,7 @@ about 8 dB over the usual one: more is a crackle. Try other engines too (1, 2, 6
 | path | role |
 |---|---|
 | `carsynth/manifest.py` | `car.yaml` schema and validation |
-| `carsynth/rpm.py` | RPM tracker |
+| `carsynth/rpm.py` | RPM tracker, draft of a guide |
 | `carsynth/loops.py` | loop builder |
 | `carsynth/position.py` | microphone-position EQ transfer |
 | `carsynth/oneshots.py` | engine-start samples |

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 from scipy import fft as sfft
-from scipy import interpolate, ndimage, signal
+from scipy import interpolate, ndimage, signal, sparse
 
 VERSION = "17"
 
@@ -89,6 +89,26 @@ FIRE_SPIKE_S = 0.1            # cold start: tracked frames this soon after the f
 FIRE_STEP = 0.25              # this much in ln(rpm) are the run-up, read at a wrong order, and are dropped
 LEVEL_CUT_S = 1.0             # report it when the level rule drops more than this of frames tracked at idle RPM
 
+DRAFT_SR = 6000               # draft of a guide: every frame is scored at RPMs DRAFT_BINS to the octave and at these
+DRAFT_HOP_S = 0.02            # chirp rates, d ln(rpm) / dt in 1/s
+DRAFT_BINS = 60
+DRAFT_RATES = np.array([-6.0, -4.0, -2.5, -1.2, 0.0, 1.2, 2.5, 4.5, 7.0, 10.0, 14.0])
+DRAFT_WINDOWS = ((0.44, 1500.0), (0.24, 3000.0), (0.15, np.inf))   # seconds of sound, up to this RPM: long where the
+DRAFT_BLEND = 0.25            # lines lie close together; one gives way to the next over this much in ln(rpm)
+DRAFT_WHITEN_HZ = 120.0       # lines are measured against the mean of the spectrum over this width
+DRAFT_TOP_HZ = 2200.0
+DRAFT_FIRE = (3.0, 2.8, 2.3)  # weights of the lines of an RPM: the first, the second and the higher firing lines;
+DRAFT_HALFWAY = (-1.0, 2.0)   # the cycle lines halfway between firing lines, with the cylinders in one row (strong
+DRAFT_CYCLE = 4.8             # ones speak for half the RPM there) and in two; the other cycle lines;
+DRAFT_GAPS = (-1.4, -5.1)     # the gaps beside firing lines and beside cycle lines. Fitted to clips of known RPM
+DRAFT_STILL = -0.5            # per ln(rpm / idle) where the RPM of a rev or sweep stands still: there it mostly idles
+DRAFT_SLIP = 1.0              # cost of moving by a bin more or less than the chirp rate says, times the bins squared,
+DRAFT_TURN = 2.0              # and of a change of the chirp rate by 1/s
+DRAFT_PIN = (0.03, 8.0, 0.2)  # anchors: ln(rpm) the draft may be off at one, plus this per second away, for this long
+DRAFT_POINT_S = 0.1           # a point of the draft this often; left out where a line over at most DRAFT_LINE_S
+DRAFT_LINE_S = 0.5            # passes within DRAFT_STRAIGHT in ln(rpm)
+DRAFT_STRAIGHT = 0.015
+
 
 # ---------------------------------------------------------------------------------------------- period salience
 
@@ -105,10 +125,10 @@ def front_end(y: np.ndarray, sr: int) -> list:
     return [signal.sosfiltfilt(hp, c).astype(np.float32) for c in chans]
 
 
-def _frames(x: np.ndarray, win: int, centres: np.ndarray, rate) -> np.ndarray:
+def _frames(x: np.ndarray, win: int, centres: np.ndarray, rate, sr: int = SR_A) -> np.ndarray:
     """Windows of `win` samples around `centres`. With a chirp rate each window is read on a warped clock on which
     an engine speeding up at that rate keeps a constant period."""
-    tau = (np.arange(win) - win / 2) / SR_A
+    tau = (np.arange(win) - win / 2) / sr
     rate = np.broadcast_to(np.asarray(rate, np.float64), centres.shape)
     if not np.any(rate):
         idx = centres[:, None] + np.arange(win)[None, :] - win // 2
@@ -116,7 +136,7 @@ def _frames(x: np.ndarray, win: int, centres: np.ndarray, rate) -> np.ndarray:
     a = rate[:, None]
     safe = np.where(a == 0, 1.0, a)
     t = np.where(a == 0, tau[None, :], np.log1p(np.clip(safe * tau[None, :], -0.95, None)) / safe)
-    pos = centres[:, None] + t * SR_A
+    pos = centres[:, None] + t * sr
     i = np.floor(pos).astype(np.int64)
     f = (pos - i).astype(np.float32)
     ok = (i >= 0) & (i < len(x) - 1)
@@ -798,3 +818,128 @@ def track(y: np.ndarray, sr: int, hints: dict) -> dict:
         if abs(np.log2(got / r)) > ANCHOR_MISS:
             info["anchors_missed"].append([t, r, round(got, 1)])
     return result()
+
+
+# ------------------------------------------------------------------------------------------------ draft of a guide
+
+def _line_weights(rpm: np.ndarray, nfft: int, hints: dict) -> sparse.csr_matrix:
+    """[rpm, spectrum bin]: what a line in each bin says for each RPM. The lines of an engine lie at multiples of the
+    engine cycle, the firing lines among them; halfway between two cycle lines there is nothing."""
+    n, cycle_revs = max(int(hints.get("cylinders") or 0), 1), float(hints.get("cycle_revs") or 2)
+    fire, cycle = n * np.arange(1, 7), np.array([m for m in range(1, 2 * n) if m % n], int)
+    half, two_rows = 2 * cycle % (2 * n) == n, not str(hints.get("layout") or "").startswith(("i", "rotary"))
+    beside = lambda m: np.concatenate([m - 0.5, m + 0.5])
+    parts = [(fire[:1], DRAFT_FIRE[0]), (fire[1:2], DRAFT_FIRE[1]), (fire[2:], DRAFT_FIRE[2]),
+             (cycle[half], DRAFT_HALFWAY[two_rows]), (cycle[~half], DRAFT_CYCLE),
+             (beside(fire), DRAFT_GAPS[0]), (beside(cycle), DRAFT_GAPS[1])]
+    rows, cols, vals = [], [], []
+    for m, weight in parts:
+        hz = rpm[:, None] / (60.0 * cycle_revs) * m[None, :]
+        r, c = np.nonzero(hz < DRAFT_TOP_HZ)
+        rows.append(r)
+        cols.append(np.rint(hz[r, c] * nfft / DRAFT_SR).astype(int))
+        vals.append(weight / np.bincount(r, minlength=len(rpm))[r])
+    return sparse.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+                             shape=(len(rpm), nfft // 2 + 1), dtype=np.float32)
+
+
+def _draft_scores(y: np.ndarray, sr: int, rpm: np.ndarray, hints: dict) -> np.ndarray:
+    """[frame, chirp rate, rpm]: how well the spectrum, read on a clock warped by the chirp rate, fits each RPM."""
+    band = signal.butter(3, [22.0, min(2400.0, 0.45 * sr)], "band", fs=sr, output="sos")
+    g = np.gcd(sr, DRAFT_SR)
+    x = signal.resample_poly(signal.sosfiltfilt(band, y), DRAFT_SR // g, sr // g).astype(np.float32)
+    centres = np.arange(int(len(y) / sr / DRAFT_HOP_S)) * int(round(DRAFT_HOP_S * DRAFT_SR))
+    out = np.zeros((len(centres), len(DRAFT_RATES), len(rpm)), np.float32)
+    low = 0.0
+    for seconds, high in DRAFT_WINDOWS:
+        share = np.ones(len(rpm))
+        for edge, side in ((low, 1.0), (high, -1.0)):
+            if 0 < edge < np.inf:
+                share *= np.clip(side * np.log(rpm / edge) / DRAFT_BLEND + 0.5, 0.0, 1.0)
+        low, on = high, np.flatnonzero(share)
+        if not len(on):
+            continue
+        win = int(seconds * DRAFT_SR)
+        nfft = 2 ** int(np.ceil(np.log2(2.5 * win)))
+        weights = sparse.diags(share[on].astype(np.float32)) @ _line_weights(rpm[on], nfft, hints)
+        taper, width = np.hanning(win).astype(np.float32), int(DRAFT_WHITEN_HZ * nfft / DRAFT_SR)
+        for a in range(0, len(centres), BLOCK):
+            for j, rate in enumerate(DRAFT_RATES):
+                frames = _frames(x, win, centres[a:a + BLOCK], rate, DRAFT_SR).astype(np.float32)
+                mag = np.abs(sfft.rfft(frames * taper, nfft))
+                mag = np.sqrt(mag / (ndimage.uniform_filter1d(mag, width, axis=1) + 1e-9))
+                out[a:a + BLOCK, j, on] += (weights @ mag.T).T
+    return out
+
+
+def _draft_path(score: np.ndarray) -> np.ndarray:
+    """RPM bin per frame on the best path over RPM and chirp rate, on which the RPM moves as the chirp rate says."""
+    n, n_rate, n_rpm = score.shape
+    slip = np.arange(-2, 3)
+    moved = DRAFT_RATES * DRAFT_HOP_S * DRAFT_BINS / np.log(2.0)
+    came = np.rint(np.arange(n_rpm) - moved[:, None, None] + slip[None, :, None]).astype(int)      # a frame earlier
+    cost = np.where((came >= 0) & (came < n_rpm), DRAFT_SLIP * slip[None, :, None] ** 2, 1e9)
+    came = np.clip(came, 0, n_rpm - 1)
+    turn = DRAFT_TURN * np.abs(DRAFT_RATES[:, None] - DRAFT_RATES[None, :])[:, :, None]
+    rates, bins = np.arange(n_rate)[:, None], np.arange(n_rpm)[None, :]
+    acc, back = score[0].astype(np.float64), np.zeros((n, n_rate, n_rpm), np.int32)
+    for i in range(1, n):
+        total = acc[:, None, :] - turn                                        # [rate before, rate, rpm]
+        before = np.argmax(total, axis=0)
+        reach = total[before, rates, bins][rates[:, :, None], came] - cost
+        k = np.argmax(reach, axis=1)
+        at = came[rates, k, bins]
+        back[i] = before[rates, at] * n_rpm + at
+        acc = reach[rates, k, bins] + score[i]
+    path = np.empty(n, int)
+    path[-1] = int(np.argmax(acc))
+    for i in range(n - 1, 0, -1):
+        path[i - 1] = back[i].reshape(-1)[path[i]]
+    return path % n_rpm
+
+
+def draft_guide(y: np.ndarray, sr: int, hints: dict) -> tuple:
+    """(times, rpm): a first guess at the RPM curve of a clip the tracker cannot hold, for a person to correct and
+    give back as anchors with guide. Takes the hints of track(), stays in the range they allow and passes the anchors.
+
+    Where the tracker follows the loudest repeat, this looks at all lines of the spectrum at once: an RPM is good when
+    there are lines at the harmonics of its engine cycle, most of all the firing lines, and none between them."""
+    _check_hints(hints)
+    y = np.nan_to_num(np.asarray(y, np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    idle, anchors = float(hints["idle_rpm"]), hints.get("anchors") or []
+    lo = max(0.75 * idle, 0.95 * float(hints.get("rpm_min") or 0))
+    hi = min(1.08 * float(hints["redline_rpm"]), 1.05 * float(hints.get("rpm_max") or np.inf))
+    lo, hi = min([lo] + [0.95 * r for _, r in anchors]), max([hi, 1.1 * lo] + [1.05 * r for _, r in anchors])
+    rpm = lo * 2.0 ** (np.arange(int(np.log2(hi / lo) * DRAFT_BINS) + 1) / DRAFT_BINS)
+    n = int(len(y) / sr / DRAFT_HOP_S)
+    times = np.arange(n) * DRAFT_HOP_S
+    if n < 2 or not np.any(y):
+        return times, np.full(n, np.nan)
+    score = _draft_scores(y, sr, rpm, hints)
+    if hints.get("kind") in ("rev", "sweep"):
+        score[:, DRAFT_RATES == 0] += (DRAFT_STILL * np.maximum(np.log(rpm / idle) - 0.4, 0.0)).astype(np.float32)
+    slack, per_s, span = DRAFT_PIN
+    for t, r in anchors:
+        away = np.maximum(np.abs(times - t) - DRAFT_HOP_S / 2, 0.0)
+        for i in np.flatnonzero(away <= span):
+            off = np.abs(np.log(rpm / r)) - slack - per_s * away[i]
+            score[i] -= (1e3 * np.clip(off / 0.05, 0.0, 3.0)).astype(np.float32)
+    return times, rpm[_draft_path(score)]
+
+
+def guide_points(times: np.ndarray, rpm: np.ndarray) -> list:
+    """[[time_s, rpm], ...]: a curve as anchors, a point every DRAFT_POINT_S, fewer where it runs straight."""
+    ok = np.isfinite(rpm)
+    if not ok.any():
+        return []
+    t = np.append(np.arange(times[ok][0], times[ok][-1], DRAFT_POINT_S), times[ok][-1])
+    v = np.interp(t, times[ok], ndimage.uniform_filter1d(np.log(rpm[ok]), 3, mode="nearest"))
+    keep, a = [0], 0
+    while a < len(t) - 1:
+        b = a + 1
+        while b + 1 < len(t) and t[b + 1] - t[a] <= DRAFT_LINE_S + 1e-9 and np.all(
+                np.abs(np.interp(t[a:b + 2], t[[a, b + 1]], v[[a, b + 1]]) - v[a:b + 2]) <= DRAFT_STRAIGHT):
+            b += 1
+        keep.append(b)
+        a = b
+    return [[round(float(t[k]), 2), int(5 * round(float(np.exp(v[k])) / 5))] for k in keep]
