@@ -255,6 +255,57 @@ heard in a yard and not in a void; the place adds little colour that stays put w
 the part that comes back every cycle is about 10 dB above the rest below 150 Hz, level with it around 1 kHz and 7 dB
 below it at 1.5 to 4 kHz, and neighbouring cycles are 0.8 alike (an exact copy is 1).
 
+## A turbo diesel in stems
+
+```bash
+carsynth diesel cars/landcruiser
+```
+
+renders a turbo diesel from `cars/<slug>/diesel.yaml` (firing order, idle, governor, displacement, torque, pipe lengths; `cars/landcruiser` is
+the straight six of a Toyota Land Cruiser 80). It writes the loops directly, without `carsynth build`, in two forms:
+
+- **Mixes** (`mixes/<position>/`): the whole engine at `exterior`, `exhaust`, `engine_bay` and `interior`.
+- **Stems**: `exhaust`, `combustion` (the clatter), `mechanical` (valves, injection pump, gears), `intake` and `fan`, once as heard outside
+  (`stems_outside/`) and once through the bulkhead (`stems_cabin/`).
+
+There is an `on` and an `off` loop per RPM, a warm and a cold idle, and one-shots: a cold and a warm start, a stop, three revs and three gear
+changes. The one-shots come as mixes and stems too, with stems of their own for the `starter`, the `turbo` and the `driveline`. The turbo also has loops by
+shaft speed (`turbo/`). `out/pack.json` lists everything.
+
+**Playing stems.** Play each file at its `volume`. All stems of one loop have the same length and belong to the same turns of the crank:
+start them together, give them the same playback speed (`rpm / loop rpm`), and they stay locked. Then
+
+```
+mix(position) = sum over the stems of  positions[position].gain[stem] * stem.volume * stem      # stems of the view positions[position].stems: outside or cabin
+```
+
+holds sample for sample, so any balance between two positions, or any of your own, is only a matter of gains. With 3D sound place them on
+the car instead and leave the gains at 1: `exhaust` at the tailpipe, `combustion`, `mechanical`, `intake` and `turbo` under the bonnet, `fan`
+behind the grille. Between two RPMs crossfade as with any other loops, all stems with the same weights; most of a diesel is noise, so weights to the power 0.6 keep
+the level where 0.75 lets it sink by 1.5 dB half way.
+
+**One-shots** join the loops as in "Playing them": starts and revs fade out by themselves; from `idle_from_s` on bring in the loop named by `idle_loop` over `idle_in_s`.
+Revs and the stop begin at a warm idle: take the loops out over `idle_out_s`. `key_s`, `fires_s`, `pedal_s` (down, up, ..) and `cut_s`
+say when what happens in them: to have the engine die the moment the key is turned, begin the stop sample at `cut_s` less 0.1 s. The turbo is part of these samples: silence its loops
+meanwhile and go on from `turbo_krpm_end`. A rev swells more than the loops do at the same RPM, as an event of its own.
+
+**The turbo** is in none of the loop mixes, because it lags behind the engine. Let a shaft speed of its own chase the `turbo_krpm` that
+`pack.json` gives for every loop (its `on` and `off` value, blended by throttle), with about 1 s on the way up and 2 s down; crossfade the
+two `turbo` loops around it, playing each at `krpm / loop krpm`. Over a mix, play the view of that
+position (`positions[position].stems`) at `volume * positions[position].gain.turbo`. It lies some 20 dB under a pulling engine and comes through once the foot is off. A diesel has no
+throttle plate, so there is no blow-off, and none of the recorded ones flutters.
+
+**What a diesel does differently.** The clatter stands out most at idle and at light load; without fuel it is gone, so the `off` loops just above the
+idle are 1 to 2 dB quieter than the idle, and duller. Let the governor feed fuel there: about 0.1 of the `on` loop at idle, none from 1.25 times idle up. A governor holds the top speed, so there is
+no limiter to stutter: at `governed_rpm` blend towards the `off` loop until the revs hold. When the foot comes off, all stems fall together, over 0.3 to 0.4 s,
+and they come back together within 0.2 s; only the turbo lags. In the cabin, load is almost only the exhaust's low note. The loops
+hold their speed closely, so that neighbours stay in step; a governed diesel wanders by 0.3 to 0.5 % at any speed, so keep a third of the idle's hunting (`0.004 * w`) in the
+RPM all the way up.
+
+**What it was held against.** None of the recordings is of this engine. The sound was set by some 60 open recordings of other diesels, eight idling straight sixes among them:
+octave spectra outside and at the tailpipe, how much of a third octave comes back every cycle (at idle about half at 500 Hz to 1 kHz, a fifth at 2 kHz, nothing above 3 kHz; more with the revs), how
+deep the clatter swells and sinks between two firings (4 to 8 dB outside, 10 to 14 dB in the clatter alone), speed and level through start, flare and stop. `tests/test_diesel.py` holds the ranges.
+
 ## Turbo sounds for any car
 
 `carsynth turbo turbos/<slug>` renders `turbo.yaml` into loops at a ladder of shaft speeds, a blow-off and a flutter

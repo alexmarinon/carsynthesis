@@ -58,8 +58,8 @@ def read_yaml(path: Path) -> dict:
     if not path.exists():
         raise ManifestError(f"no {path.name} in {path.parent}")
     try:
-        raw = yaml.safe_load(path.read_text())
-    except yaml.YAMLError as err:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, UnicodeDecodeError) as err:
         raise ManifestError(f"{path.name} is not valid YAML: {err}") from None
     if not isinstance(raw, dict):
         raise ManifestError(f"{path.name} must hold fields with values")
@@ -82,7 +82,7 @@ def load(car_dir: Path) -> VirtualEngine:
     raw = read_yaml(Path(car_dir) / "virtual.yaml")
     names = {f.name for f in fields(VirtualEngine)}
     if set(raw) - names:
-        raise ManifestError(f"virtual.yaml: unknown {sorted(set(raw) - names)}; choose from {sorted(names)}")
+        raise ManifestError(f"virtual.yaml: unknown {sorted(map(str, set(raw) - names))}; choose from {sorted(names)}")
     lost = {"name", "slug", "layout", "idle_rpm", "redline_rpm", "firing_order", "header_m", "rpms"} - set(raw)
     if lost:
         raise ManifestError(f"virtual.yaml needs {sorted(lost)}")

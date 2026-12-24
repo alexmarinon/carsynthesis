@@ -1,4 +1,4 @@
-"""Command line: carsynth new | check | analyse | build | simulate | turbo | supercharger | gearbox | selftest."""
+"""Command line: carsynth new | check | analyse | build | simulate | diesel | turbo | supercharger | gearbox | selftest."""
 from __future__ import annotations
 
 import argparse
@@ -90,6 +90,12 @@ def cmd_simulate(a) -> int:
     return 0
 
 
+def cmd_diesel(a) -> int:
+    from . import diesel
+    print("\n".join(f"zip: {p}" for p in diesel.build(Path(a.car_dir))))
+    return 0
+
+
 def cmd_turbo(a) -> int:
     from . import turbo
     print(f"zip: {turbo.build(Path(a.folder))}")
@@ -135,6 +141,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("simulate", help="render the recordings of an engine described in virtual.yaml")
     p.add_argument("car_dir")
     p.set_defaults(fn=cmd_simulate)
+    p = sub.add_parser("diesel", help="render the loops, stems and one-shots of the turbo diesel described in diesel.yaml")
+    p.add_argument("car_dir")
+    p.set_defaults(fn=cmd_diesel)
     p = sub.add_parser("turbo", help="render the spool loops, blow-off and flutter of a turbo.yaml")
     p.add_argument("folder")
     p.set_defaults(fn=cmd_turbo)

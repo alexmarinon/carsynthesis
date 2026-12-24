@@ -93,7 +93,7 @@ def _read(folder: Path, kind: type):
     names = {f.name for f in fields(kind)}
     lost = {f for f in ("name", "slug", "rpms", "ratio", "gear_teeth", "boxes") if f in names} - set(raw)
     if set(raw) - names or lost:
-        raise ManifestError(f"{file}: unknown {sorted(set(raw) - names)}, missing {sorted(lost)}; the fields are {sorted(names)}")
+        raise ManifestError(f"{file}: unknown {sorted(map(str, set(raw) - names))}, missing {sorted(lost)}; the fields are {sorted(names)}")
     lists = {"rpms", "rattle_cylinders"} & names
     numbers(raw, file, tuple(names - lists - {"name", "slug", "boxes"}), tuple(lists))
     a = kind(**{k: tuple(v) if isinstance(v, list) else v for k, v in raw.items()})

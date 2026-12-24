@@ -270,6 +270,12 @@ technically sound, not true to the car; offer to replace or blend it (`layer`) o
 rendered, so it is not committed. Turbo sounds are not part of a car: `carsynth turbo turbos/<slug>` makes them
 from `turbo.yaml`.
 
+A turbo diesel comes from `carsynth diesel cars/<slug>` and `diesel.yaml` (README, "A turbo diesel in stems"), as mixes and as stems that add up to them; it does not
+pass through `build`. Look up firing order, idle, governed speed, displacement, compression and torque, and say which figures were found and which assumed.
+When `diesel.py` changes, measure it against the ranges in `tests/test_diesel.py`. What makes a diesel sound real: every cylinder has a knock of its own that comes back each cycle with
+some 75 microseconds of jitter (one knock played six times, a perfect copy and fresh noise all sound wrong), its treble strikes first and its body swells after it into the next firing, valves and
+gears fill the gaps, and the tone hardly brightens with the revs. A starter is louder than the idle but has less bass, and is noise chopped by the compressions, not a tone.
+
 Superchargers and straight-cut gears are accessories too (`carsynth supercharger superchargers/<slug>`, `carsynth gearbox gearboxes/<slug>`; README, "Superchargers
 and straight-cut gears for any car", has the rules for playing them). For another gearbox look up its tooth counts and add them to `boxes`; say which were found and which
 assumed. When `accessory.py` changes, measure the loops against the ranges in `tests/test_accessory.py`, which come from recordings of gears at a tooth rate of 300 to 750 Hz
@@ -313,6 +319,7 @@ about 8 dB over the usual one: more is a crackle. Try other engines too (1, 2, 6
 | `carsynth/position.py` | microphone-position EQ transfer |
 | `carsynth/oneshots.py` | engine-start samples |
 | `carsynth/virtual.py` | recordings of a simulated engine (`carsynth simulate`) |
+| `carsynth/diesel.py` | simulated turbo diesel: loops as mixes and stems, start, stop and revs from a crank model (`carsynth diesel`) |
 | `carsynth/turbo.py` | turbo spool loops, blow-off, flutter (`carsynth turbo`) |
 | `carsynth/accessory.py` | supercharger and straight-cut gear loops, shifts (`carsynth supercharger`, `carsynth gearbox`) |
 | `carsynth/quality.py` | loop measurements and grades |
