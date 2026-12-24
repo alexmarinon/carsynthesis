@@ -1,4 +1,4 @@
-"""Command line: carsynth new | check | analyse | build | simulate | turbo | selftest."""
+"""Command line: carsynth new | check | analyse | build | simulate | turbo | supercharger | gearbox | selftest."""
 from __future__ import annotations
 
 import argparse
@@ -96,6 +96,12 @@ def cmd_turbo(a) -> int:
     return 0
 
 
+def cmd_accessory(a) -> int:
+    from . import accessory
+    print(f"zip: {getattr(accessory, 'build_' + a.cmd)(Path(a.folder))}")
+    return 0
+
+
 def cmd_selftest(a) -> int:
     from . import selftest
     return selftest.run(Path(a.dir) if a.dir else None, keep=a.keep)
@@ -132,6 +138,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("turbo", help="render the spool loops, blow-off and flutter of a turbo.yaml")
     p.add_argument("folder")
     p.set_defaults(fn=cmd_turbo)
+    for name, text in (("supercharger", "render the loops and the bypass sound of a supercharger.yaml"),
+                       ("gearbox", "render the straight-cut gear loops and shifts of a gearbox.yaml")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("folder")
+        p.set_defaults(fn=cmd_accessory)
     p = sub.add_parser("selftest", help="end-to-end run on a simulated engine with known RPM")
     p.add_argument("--dir")
     p.add_argument("--keep", action="store_true")

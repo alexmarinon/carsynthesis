@@ -13,6 +13,8 @@ cars/mustang_289/raw/
 cars/coyote_v8/raw/
 cars/mustang_mesh/raw/
 turbos/*/out/
+superchargers/*/out/
+gearboxes/*/out/
 cars/subaru_sti/raw/
 cars/subaru_wrx/raw/
 cars/subaru_mesh/raw/

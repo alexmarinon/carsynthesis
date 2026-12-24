@@ -270,6 +270,13 @@ technically sound, not true to the car; offer to replace or blend it (`layer`) o
 rendered, so it is not committed. Turbo sounds are not part of a car: `carsynth turbo turbos/<slug>` makes them
 from `turbo.yaml`.
 
+Superchargers and straight-cut gears are accessories too (`carsynth supercharger superchargers/<slug>`, `carsynth gearbox gearboxes/<slug>`; README, "Superchargers
+and straight-cut gears for any car", has the rules for playing them). For another gearbox look up its tooth counts and add them to `boxes`; say which were found and which
+assumed. When `accessory.py` changes, measure the loops against the ranges in `tests/test_accessory.py`, which come from recordings of gears at a tooth rate of 300 to 750 Hz
+(there are none for blowers yet): a whine whose harmonics stand clear of their own noise is heard as a siren or a synthesizer, and so is one in which
+a single harmonic towers over the rest. A blow rings as noise that dies away sooner the higher it is; a few pitched partials make a chime.
+The housing curves are what the recordings show at the listener less the harmonics of the source: do not count one hump in both.
+
 When `virtual.py` changes, measure before listening is asked of anyone: energy that repeats every cycle against energy
 that does not, likeness of neighbouring cycles, the third-octave shape and bands that stay loud or quiet at every RPM, beside the same figures of recorded exhausts
 (`tests/test_virtual.py` holds the ranges). Too much repetition sounds like a chip, too little like wind.
@@ -307,6 +314,7 @@ about 8 dB over the usual one: more is a crackle. Try other engines too (1, 2, 6
 | `carsynth/oneshots.py` | engine-start samples |
 | `carsynth/virtual.py` | recordings of a simulated engine (`carsynth simulate`) |
 | `carsynth/turbo.py` | turbo spool loops, blow-off, flutter (`carsynth turbo`) |
+| `carsynth/accessory.py` | supercharger and straight-cut gear loops, shifts (`carsynth supercharger`, `carsynth gearbox`) |
 | `carsynth/quality.py` | loop measurements and grades |
 | `carsynth/pipeline.py` | orchestration, levels, coverage, advice |
 | `carsynth/report.py`, `report_template.html` | QA report and interactive preview |

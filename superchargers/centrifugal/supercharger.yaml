@@ -1,0 +1,12 @@
+# A belt-driven centrifugal blower with straight-cut step-up gears: loud gears at idle, a rising whistle and air at speed.
+# 86 teeth at 1.615 turns per turn of the crank put the whine at 139 times the crank, as recorded on a Vortech on a dyno;
+# 9 blades with 9 splitters on a step-up of 3.44 put the blades at 50 and 100 times the crank, the lines the same recording has above
+# 4,200 rpm. Tooth and blade counts are not published: these were chosen to match.
+name: Centrifugal supercharger
+slug: centrifugal
+rpms: [700, 820, 960, 1120, 1310, 1530, 1790, 2100, 2450, 2870, 3350, 3920, 4590, 5370, 6280, 7350]
+ratio: 1.615
+gear_teeth: 86
+step_up: 3.44
+blades: 9
+cylinders: 4

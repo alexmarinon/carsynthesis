@@ -1,0 +1,14 @@
+# Straight-cut gears of a race box. The loops belong to no gearbox: boxes lists the teeth, [driven, driving], and
+# gearbox.json then says by how much each gear multiplies the RPM. Add any box you have the tooth counts of.
+name: Straight-cut gearbox
+slug: gears
+rpms: [600, 750, 950, 1200, 1500, 1900, 2400, 3000, 3750, 4700, 5900, 7400, 9200]
+rattle_cylinders: [4, 8, 6]
+boxes:
+  sti_6_speed_dog:            # Kotouc dog kit for the Subaru STI, set P1, with a 3.90 final drive; teeth as its maker lists them
+    gears: [[40, 12], [31, 13], [27, 15], [24, 17], [24, 21], [18, 19]]
+    final: [39, 10]
+  v8_4_speed:                 # Jerico four-speed, 3.08 first gear, from the maker's chart; fourth is direct. Axle 3.55, teeth assumed
+    input: [28, 20]
+    gears: [[33, 15], [29, 21], [24, 25], direct]
+    final: [39, 11]

@@ -1,0 +1,10 @@
+# A positive-displacement blower of the kind on a supercharged V8. Belongs to no car: play it over any engine.
+# Four-lobe rotors at 2.353 turns per turn of the crank: the lines a recording of a supercharged Jaguar V8 shows.
+# The tooth count puts the gear whine at 58.8 times the crank, where a recorded Holden V8 has it (58.3); makers do not state it.
+name: Muscle V8 supercharger
+slug: blower
+rpms: [700, 820, 960, 1120, 1310, 1530, 1790, 2100, 2450, 2870, 3350, 3920, 4590, 5370, 6280, 7350]
+ratio: 2.353
+gear_teeth: 25
+lobes: 4
+cylinders: 8

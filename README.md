@@ -267,6 +267,58 @@ below it at 1.5 to 4 kHz, and neighbouring cycles are 0.8 alike (an exact copy i
 - Throttle shut above about half spool: play `blow_off` (vented valve) or `flutter` (no valve).
 - A larger turbo: the same loops at a playback speed of 0.7 to 0.8 and a longer lag; a small one 1.2 to 1.3.
 
+## Superchargers and straight-cut gears for any car
+
+```bash
+carsynth supercharger superchargers/muscle_v8      # rotors with lobes: growl and whine; superchargers/centrifugal: whistle and air
+carsynth gearbox gearboxes/straight_cut
+```
+
+Each renders its yaml file into loops with the throttle open (`on`) and shut (`off`), from outside (`exterior`: for the exhaust, exterior
+and engine-bay loops of a car) and from the cabin (`interior`), plus one-shots, all in `out/<slug>.zip`. They hold no engine sound.
+
+Play them over any car: the two loops around the RPM, each at speed `rpm / loop rpm` and at its `volume`, crossfaded with `(1 - x) ^ 0.5` and
+`x ^ 0.5`, between `on` and `off` too. They need no common point of the cycle as engine loops do: start each one anywhere. Below the lowest
+loop play that one alone, slower, at `volume * clamp(1.3 * rpm / lowest_loop_rpm - 0.3, 0, 1)`; there is no idle loop.
+
+The volumes sit under an engine pack from `carsynth build` played at its own, and fit `cars/mustang_mesh`. One factor for all loops of a pack
+makes the accessory louder or quieter. Engine packs differ, most of all from outside. For the same balance use about 0.65 over the `exterior`
+loops of `cars/subaru_mesh`, 0.8 over its `exhaust` loops, 0.7 over `cars/subaru_wrx`, and over `cars/subaru_sti` 1.7 (`exterior`) or 1.4
+(`exhaust`, `interior`).
+
+**Supercharger.** `rpm` is the engine's. Fade between `on` and `off` over about 0.1 s, the time the bypass valve takes. Throttle shut from
+high revs: play one of `bypass1` to `3` at its `volume`, never the same one twice running. Another pulley: multiply the RPM by
+`new ratio / ratio` (`ratio` in `supercharger.json`); a smaller pulley on the blower turns it faster and sounds higher.
+
+**Gearbox.** One set of loops serves every gear of every gearbox, because a gear whines at the rate its teeth meet. `gearbox.json` has a
+table per gearbox (`boxes`), with the factor `pitch` of every gear:
+
+```
+shaft_rpm = wheel_rpm * final ratio * gear ratio       # of YOUR car; the same as the engine's RPM once the clutch is closed
+gear_rpm  = shaft_rpm * pitch[gear]                    # look the loops up with this
+```
+
+- Drive it from the wheels, not from the engine: a car that stands in gear, or pulls away on a slipping clutch, would otherwise whine as if it
+  were moving. Fade between `on` and `off` over about 0.05 s.
+- Boxes with an `input` pair (rear-wheel-drive cars with the engine in front) have a second whine that never changes with the gear: another
+  voice at `shaft_rpm * input_pitch`, at 0.6 of the volume. A gear with `pitch: null` is direct drive: only the input pair turns, at 0.3.
+- Changing gear: cut the whine while the shift lasts, 60 ms up and 130 ms down (the new gear strikes some 30 and 80 ms in). Start one of
+  `shift_up1` to `3` (or `shift_down1` to `3`, never the same one twice running) as the cut begins, and come back at the new pitch at once. Do
+  not glide. The `volume` of a shift is that of one at the redline with the throttle open; play it at
+  `volume * sqrt(rpm / redline) * (0.6 + 0.4 * throttle)`, both as they were just before the shift.
+- Neutral or clutch down: no whine. Idling in neutral with the clutch up: the `rattle` loop for the engine's cylinders (`load` is `neutral`;
+  keep it out of the ladder) at speed `rpm / loop rpm`; fade it out between idle and 1.5 times idle.
+- The final drive, if wanted, is a third voice that follows the road, in neutral too: `wheel_rpm * final ratio * final.pitch`, at 0.7 of the
+  volume. It stays in the background; leave it out if sounds are scarce.
+- Reverse: the `pitch` of first gear, whose teeth are nearly the same.
+- Another gearbox: add its teeth to `boxes`, `[driven, driving]` for every gear, and render again; the loops stay the same.
+
+The sounds are simulated. What they are made of was measured on recordings of real blowers and of gears that whine (reversing cars, old lorries):
+how strong each harmonic is and how much of it the noise of the contact hides, how far every one swells and fades by itself, how much the pitch
+wanders, what the throttle changes. Fixed resonances of the housing colour them, so the tone changes as the revs climb through them. No clean recording of a
+racing gearbox was found, so the gears are those of road cars and lorries with a race box's teeth. Tooth counts of superchargers are not published;
+those in the yaml files were chosen to put the whine where recordings have it.
+
 ## How it works
 
 1. **RPM tracking** (`carsynth/rpm.py`). An engine repeats itself every two crank revolutions. The
