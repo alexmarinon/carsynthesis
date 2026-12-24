@@ -555,7 +555,7 @@ def _chain_grains(passes: list[_Window], template: np.ndarray, level: float, n_m
 
 
 def _even_out(y: np.ndarray, sr: int, per_cycle: int) -> np.ndarray:
-    """Take most of the slow rise and fall out of a loop spliced from recordings of different tone, which one gain for each
+    """Take most of the slow rise and fall out of a loop joined from recordings of different tone, which one gain for each
     part cannot do. Filters and gains wrap round, so the loop stays seamless."""
     n, width = len(y), max(int(SWELL_S * sr), 3 * per_cycle)
     if n < 2 * width:
@@ -690,7 +690,7 @@ def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg
         return None
     n_cycles = int(round(sum(s.length for s in chain)))
     audio = _render(chain, n_cycles, int(round(n_cycles * per_cycle)), sr, sensitivity)
-    if meta["planner"] != "runs":
+    if len(chain) > 1:
         audio = _even_out(audio, sr, cycle)
     audio *= level / (np.sqrt(np.mean(audio ** 2)) + 1e-12)
     ends = [s.win.track.dev_at(np.array([s.v0, s.v1]) + s.win.offset) for s in chain]

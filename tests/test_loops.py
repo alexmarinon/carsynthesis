@@ -385,3 +385,16 @@ def test_a_spliced_loop_is_evened_out_band_by_band_and_stays_seamless(hold):
     assert abs(out[0] - out[-1]) < 2 * np.abs(np.diff(out)).max()
     beat = lambda x: np.abs(np.fft.rfft(np.abs(x)))[25 * 3] / np.abs(np.fft.rfft(np.abs(x)))[0]
     assert abs(beat(out) / beat(y) - 1) < 0.05                       # what comes round with the engine cycle is left alone
+
+
+def test_two_idles_joined_into_one_loop_do_not_take_turns(hold):
+    treble = lambda x: signal.sosfilt(signal.butter(4, 1000, "high", fs=SR, output="sos"), x)
+    y, frames = hold["y"], int(1.4 / (hold["times"][1] - hold["times"][0]))
+    dull = y - 0.6 * signal.sosfiltfilt(signal.butter(2, 400, "high", fs=SR, output="sos"), y)
+    part = lambda x, a, name: dict(hold, id=name, y=x[a:a + int(1.4 * SR)], times=hold["times"][:frames], rpm=hold["rpm"][:frames])
+    res = loops.build_loop([part(y, 0, "a"), part(dull, 2 * SR, "b")], 3000.0, "any", {}, {"min_s": 2.0, "max_s": 2.6})
+    assert res["meta"]["planner"] == "runs" and len(res["meta"]["sources"]) == 2
+    high, n = treble(np.tile(res["audio"], 2)), len(res["audio"])
+    level = [20 * np.log10(np.std(high[i:i + SR // 5])) for i in range(n, 2 * n - SR // 5, SR // 10)]
+    apart = 20 * np.log10(np.std(treble(y)) / np.std(treble(dull)))
+    assert apart > 6.0 and np.ptp(level) < 0.5 * apart

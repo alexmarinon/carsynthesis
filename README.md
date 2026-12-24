@@ -281,7 +281,8 @@ below it at 1.5 to 4 kHz, and neighbouring cycles are 0.8 alike (an exact copy i
    pitch becomes exactly the target RPM. Stretches near the target are lined up on the engine cycle and
    joined at the same point of the cycle, as a tape edit made on the beat. Steady material is kept in
    long runs; from sweeps and blips the builder rotates through the closest single cycles so no one
-   cycle repeats audibly.
+   cycle repeats audibly. Where parts of different tone meet in one loop, most of the slow swell between
+   them is taken out in four bands, by filters that wrap round with the loop.
 3. **Microphone positions** (`carsynth/position.py`). A position without material across the range is
    derived from another one by matching its long-term spectrum where both exist, a tone control learnt
    from the pair. It is an approximation and always graded B.
