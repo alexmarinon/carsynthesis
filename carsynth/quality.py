@@ -53,6 +53,13 @@ def wrap_step_db(loop: np.ndarray, sr: int, n_cycles: int) -> tuple:
     return float(near[np.argmax(np.abs(near))]), float(np.percentile(np.abs(d), 95))
 
 
+def loudness_db(loop: np.ndarray, sr: int) -> float:
+    """A-weighted level of a loop (dB re full scale): the ear, and a small speaker more so, hardly takes in the deep bass."""
+    f = np.fft.rfftfreq(len(loop), 1.0 / sr) ** 2
+    a = 1.2589 * 12194 ** 2 * f ** 2 / ((f + 20.6 ** 2) * np.sqrt((f + 107.7 ** 2) * (f + 737.9 ** 2)) * (f + 12194 ** 2))
+    return float(10 * np.log10(2 * np.sum(np.abs(np.fft.rfft(np.asarray(loop, np.float64)) * a) ** 2) / len(loop) ** 2 + 1e-18))
+
+
 def cycle_hnr_db(loop: np.ndarray, n_cycles: int) -> float:
     """Energy on engine-cycle harmonics over energy between them. The loop is periodic, so harmonics sit on bins k*n_cycles."""
     spec = np.abs(np.fft.rfft(np.asarray(loop, np.float64))) ** 2

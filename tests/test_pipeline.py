@@ -736,6 +736,26 @@ def test_a_start_keeps_its_jump_and_the_loops_make_room_for_it(tmp_path):
     assert abs(rms(a[k + 2400:k + sr // 2]) - rms(a[-2 * n:-n]) - 9.54) < 0.5 and abs(rms(a[k + 2400:k + sr // 2]) - rms(a[k - sr // 2:k - 2400]) - 23.5) < 0.5
 
 
+@pytest.mark.parametrize("method", ["preset", "yard"])
+def test_a_derived_position_gets_the_start_too(tmp_path, method):
+    where = {"preset": "interior", "yard": "exterior"}[method]
+    man = car(tmp_path, [("start", "exhaust", "cold_start")], f"derive:\n  - {{position: {where}, from: exhaust, method: {method}}}")
+    sr, t = pipeline.SR, np.arange(int(8 / HOP)) * HOP
+    rpm = np.where(t < 1.5, np.nan, 850 + 900 * np.exp(1.5 - t))
+    y = np.random.default_rng(2).standard_normal(8 * sr) * np.interp(np.arange(8 * sr) / sr, [0, 0.7, 0.701, 1.5, 1.51, 2.5, 3.1, 8], [0, 0, 0.02, 0.02, 0.3, 0.3, 0.1, 0.1])
+    clip = pipeline.replace(recorded(man, 0, y, 850.0), times=t, rpm=rpm)
+    loops, moves = [pipeline.Loop("exhaust", "any", 850.0, 0.05 * np.random.default_rng(3).standard_normal(sr), 7, None, None, ["i"])], {}
+    loops += pipeline.derive_positions(man, loops, moves)[0]
+    loops[1].audio = 0.7 * loops[1].audio
+    first, second = pipeline.extract_oneshots(man, [clip], loops, moves=moves)
+    rms, n = lambda x: 20 * np.log10(np.std(x)), int(0.6 * sr)
+    assert (first.position, second.position, len(first.audio)) == ("exhaust", where, len(second.audio))
+    assert abs(rms(second.audio[-2 * n:-n]) - rms(loops[1].audio) - second.vs_idle_db) < 1.0
+    assert abs(second.audio[-1]) < 1e-6 and np.abs(second.audio).max() <= 10 ** (man.output.peak_dbfs / 20) + 1e-9
+    own = pipeline.replace(clip, clip=pipeline.replace(clip.clip, position=where))
+    assert [o.position for o in pipeline.extract_oneshots(man, [clip, own], loops, moves=moves)] == ["exhaust", where]
+
+
 def test_neighbouring_loops_hold_their_first_orders_in_phase():
     n, per = 12, 4000
     x = np.arange(n * per) / per
@@ -786,6 +806,33 @@ def test_a_layer_that_covers_everything_sets_the_level_over_the_revs(tmp_path, m
     assert len(got) == 8 and all(abs(got[k] - level(*k)) < 0.1 for k in rungs)
 
 
+def ladder(tmp_path, monkeypatch, first, second):
+    """Levels of the loops after a layer with the loops `second` came under a main voice that has `first`, all of one level."""
+    man = car(tmp_path, [("a", "exhaust", "rev"), ("b", "exhaust", "pull")])
+    man.clips[1].layer, man.output.layers = "second", {"second": -3.0}
+    level = lambda ld, r: 12 * np.log2(r / 6000) - (8 if ld == "off" else 0)
+    monkeypatch.setattr(pipeline, "build_position", lambda man, pos, clips, *_: ([sine(ld, r, level(ld, r) if clips[0].clip.layer else -10) for ld, r in (second if clips[0].clip.layer else first)], []))
+    loops, notes = pipeline.build_layers(man, "exhaust", [recorded(man, i, np.zeros(4800), 3000.0) for i in (0, 1)], 850.0, [])
+    pipeline.apply_levels(man, loops)
+    return {(lp.load, lp.rpm): (lp.natural_db, level(lp.load, lp.rpm)) for lp in loops}, notes
+
+
+@pytest.mark.parametrize("lacks", [("any", 1250.0), ("off", 1500.0), ("on", 3000.0)])
+def test_one_loop_the_layer_lacks_does_not_flatten_the_level_over_the_revs(tmp_path, monkeypatch, lacks):
+    revs = [(ld, r) for r in (1500.0, 2000.0, 3000.0, 4000.0) for ld in ("on", "off")]
+    first = [("any", 850.0), ("any", 1250.0)] + revs
+    second = [("any", 850.0)] + revs + [("on", 5000.0), ("on", 6000.0)]
+    got, notes = ladder(tmp_path, monkeypatch, first, [k for k in second if k != lacks])
+    assert len(got) == 12 and not notes
+    assert all(abs(is_ - should) < (0.1 if k in second and k != lacks else 5.0) for k, (is_, should) in got.items())
+
+
+def test_a_layer_without_an_idle_that_sets_the_level_says_so(tmp_path, monkeypatch):
+    revs = [("on", r) for r in (1500.0, 2000.0, 3000.0, 4000.0)]
+    got, notes = ladder(tmp_path, monkeypatch, [("any", 850.0)] + revs, revs + [("on", 6000.0)])
+    assert any("has no idle" in n for n in notes) and got["any", 850.0][0] < -20
+
+
 def test_simulated_clips_of_a_layer_keep_their_levels_when_matched(tmp_path):
     from carsynth.testing import synth_engine as se
 
@@ -798,6 +845,22 @@ def test_simulated_clips_of_a_layer_keep_their_levels_when_matched(tmp_path):
     db = lambda t: 20 * np.log10(np.std(t.y))
     assert abs((db(out[3]) - db(out[2])) - (db(clips[3]) - db(clips[2]))) < 0.01
     assert abs(db(out[2]) - db(clips[2])) > 0.5
+
+
+def test_volumes_follow_the_ear_and_keep_a_share_of_the_real_range():
+    def tone(load, rpm, hz, natural):
+        y = np.sin(2 * np.pi * hz * np.arange(pipeline.SR) / pipeline.SR)
+        return pipeline.Loop("exhaust", load, rpm, 0.2 * y, 8, 1.0, 0.0, ["x"], natural_db=natural)
+
+    loops = [tone("any", 800.0, 50, -20.0), tone("on", 3000.0, 1000, -10.0), tone("on", 6000.0, 1000, 0.0)]
+    shot = pipeline.OneShot("exhaust", "start", np.zeros(10), "s", vs_idle_db=-6.0, idle_rpm=800.0)
+    pipeline.set_volumes(loops, [shot])
+    db = [20 * np.log10(lp.volume) for lp in loops]
+    assert max(lp.volume for lp in loops) == 1.0
+    assert abs((db[2] - db[1]) - 10 * pipeline.VOLUME_SHARE) < 0.05
+    deaf = 30.2                                                  # dB by which the ear takes 50 Hz as quieter than 1 kHz
+    assert abs((db[2] - db[0]) - (pipeline.VOLUME_SHARE * (20 + deaf) - deaf)) < 0.2
+    assert abs(shot.volume / loops[0].volume - 1.995) < 0.01 or shot.volume == 1.0
 
 
 def test_a_yard_keeps_the_loop_seamless_and_its_tilt(good_loop):

@@ -1,4 +1,4 @@
-"""Non-looping samples cut from recordings: the engine start."""
+"""Non-looping samples cut from recordings: the engine start, the shut-off, single pops of the exhaust."""
 from __future__ import annotations
 
 import numpy as np
@@ -9,6 +9,10 @@ SETTLE_RATE = 0.05
 MAX_AFTER_FIRE_S = 9.0
 FADE_S = 0.6
 QUIET_GAP_S = 0.4
+JOIN_S = 0.3                      # the idle loop comes in over the first half of the start's fade
+STOP_FADES_S = (0.12, 0.18)
+POP_S = (0.012, 0.085)            # cut this long before and after the time given for a pop,
+POP_FADES_S = (0.006, 0.05)       # with these fades
 
 
 def _frame_db(y: np.ndarray, sr: int, hop: int) -> np.ndarray:
@@ -23,7 +27,7 @@ def extract_start(y: np.ndarray, sr: int, times: np.ndarray, rpm: np.ndarray, so
     that of the loop that follows, the fade lies where the engine comes down to it, so that the loop goes on at that pitch.
     `sound` is what is cut (the recording after an EQ); where to cut is read from `y`, the recording itself.
 
-    Returns {"audio", "onset_s", "fire_s", "end_s", "settled_rms_db"} or None when no start-up is found.
+    Returns {"audio", "onset_s", "fire_s", "end_s", "end_rpm", "settled_rms_db"} or None when no start-up is found.
     """
     run = np.isfinite(rpm)
     if run.sum() < 20 or len(y) < sr:
@@ -74,5 +78,25 @@ def extract_start(y: np.ndarray, sr: int, times: np.ndarray, rpm: np.ndarray, so
     nin = min(int(0.01 * sr), len(audio) // 4)
     audio[:nin] *= np.linspace(0, 1, nin)
     settled = y[b - nf:b]                                         # where the idle loop takes over
-    return {"audio": audio, "onset_s": onset_s, "fire_s": fire_s, "end_s": end_s,
+    joins = rpm[run & (times > end_s - 0.75 * FADE_S) & (times < end_s - 0.25 * FADE_S)]
+    return {"audio": audio, "onset_s": onset_s, "fire_s": fire_s, "end_s": end_s, "end_rpm": float(np.median(joins)) if len(joins) else None,
             "settled_rms_db": float(10 * np.log10(np.mean(settled.astype(np.float64) ** 2) + 1e-18))}
+
+
+def _faded(y: np.ndarray, sr: int, fades: tuple) -> np.ndarray:
+    y = y.astype(np.float64).copy()
+    a, b = (min(int(f * sr), len(y) // 2) for f in fades)
+    y[:a] *= np.sin(np.linspace(0, np.pi / 2, a))
+    y[len(y) - b:] *= np.cos(np.linspace(0, np.pi / 2, b)) ** 2
+    return y
+
+
+def extract_stop(y: np.ndarray, sr: int) -> np.ndarray:
+    """A shut-off clip, trimmed to begin while the engine still idles: it comes in while the idle loop goes out."""
+    return _faded(y, sr, STOP_FADES_S)
+
+
+def extract_pops(y: np.ndarray, sr: int, at: list) -> list:
+    """The bangs at the given times (seconds of the clip), each on its own."""
+    cut = lambda t: y[max(int((t - POP_S[0]) * sr), 0):int((t + POP_S[1]) * sr)]
+    return [_faded(cut(t), sr, POP_FADES_S) for t in at]

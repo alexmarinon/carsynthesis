@@ -50,7 +50,7 @@ class VirtualEngine:
     seed: int = 1
     rpms: tuple = ()
     positions: tuple = ("exhaust",)
-    seconds: float = 8.0
+    seconds: float = 20.0             # long enough to choose an even stretch from
 
 
 def read_yaml(path: Path) -> dict:
@@ -143,6 +143,9 @@ def _silence(x, e):
     db = e.exhaust_m * np.sqrt(f / 1000)                                             # friction at the walls
     db = db + 9.0 * e.turbo / (1 + (800 / f) ** 2)                                   # waves too short to pass the turbine whole
     db = db + 36.0 * e.muffler / (1 + (np.log2(f / 2600) / 1.5) ** 2)                # packing, around waves that fit its depth
+    at = np.arange(np.log2(70.0), np.log2(6000.0), 1 / 3)                            # chambers, catalyst and bends favour the same pitches at any revs
+    ring = ndimage.gaussian_filter1d(np.random.default_rng(2002 + e.seed).standard_normal(len(at)), 0.4) / 0.82
+    db = db + 2.5 * np.interp(np.log2(f), at, ring, 0.0, 0.0)
     return signal.oaconvolve(x, _filter(-db, m))[:len(x)]
 
 
@@ -222,13 +225,13 @@ def _place(x, src, mic, near, rng, tail_db, shade_hz=None, body=()):
 
 def _even(h, most_db=9.0):
     """Correction (minimum phase) for the broad dips and humps of a response. No two spots around a car share them, and a colour
-    that stays put while the revs move is heard as a box; the tilt and the fine structure of the place remain."""
+    that stays put while the revs move is heard as a box; half of them, the tilt and the fine structure of the place remain."""
     m = len(h)
     f, p = np.fft.rfftfreq(m, 1 / SR), np.abs(np.fft.rfft(h)) ** 2
     total, at = np.concatenate([[0.0], np.cumsum(p)]), np.maximum(f, 30.0)
     mean = lambda octaves: (np.interp(at * 2 ** (octaves / 2), f, total[1:]) - np.interp(at * 2 ** (-octaves / 2), f, total[1:])) / at / (2 ** (octaves / 2) - 2 ** (-octaves / 2))
     db = np.clip(10 * np.log10(mean(2.0) / mean(1 / 6)), -most_db, most_db) * np.clip((at - 40.0) / 40.0, 0, 1)
-    return _filter(db, m)
+    return _filter(0.5 * db, m)                                                      # all of them gone, no place would be left
 
 
 def _record(y, peaks=1.6, lean=0.10):
@@ -316,7 +319,7 @@ def render(e: VirtualEngine, rpm: np.ndarray, load: np.ndarray, position: str = 
     beat, slow = flow - _onepole(flow, 12.0), lambda v: np.sqrt(_onepole(v ** 2, 1.0) + 1e-12)
     x = _steepen(beat, 2.6e-3 * e.rasp * SR / full)
     calm, more, least = (0.1, 1.5, 0.0) if e.turbo else (0.2, 0.6, 400.0)            # a turbine leaves hardly any at idle
-    roar = (1.3 + more * (1 - speed)) * (calm + (1 - calm) * load) * slow(beat) * gust ** 1.1 / slow(gust ** 1.1)      # as strong as the pulses that tear it off
+    roar = (1.3 + (more - e.turbo * load) * (1 - speed)) * (calm + (1 - calm) * load) * slow(beat) * gust ** 1.1 / slow(gust ** 1.1)      # as strong as the pulses that tear it off
     x = x + roar * _eddies(n, rng, 300.0, least + 3800.0 * pace ** 1.6)
     c = 430.0 + 90.0 * float(np.mean(load))
     x = _pipe(x, e.exhaust_m, c, 0.28 - 0.12 * e.muffler, 420.0)
@@ -460,9 +463,10 @@ def simulate(car_dir: Path) -> Path:
             clips += _clip(name, pos, kind, [[0, r], [e.seconds, r]])
     with ThreadPoolExecutor(4) as pool:
         takes = list(pool.map(lambda job: (job[0], steady(e, *job[1], e.seconds)), takes))
-    y, curve = cold_start(e, main)
-    takes.append((f"sim_{main}_start.flac", y))
-    clips += _clip(f"sim_{main}_start.flac", main, "cold_start", curve)
+    for pos in e.positions:                                    # the same start, heard from each
+        y, curve = cold_start(e, pos)
+        takes.append((f"sim_{pos}_start.flac", y))
+        clips += _clip(f"sim_{pos}_start.flac", pos, "cold_start", curve)
     peak = max(np.abs(y).max() for _, y in takes)              # one gain for all, so levels stay as rendered
     for name, y in takes:
         sf.write(raw / name, y * 0.89 / peak, SR, subtype="PCM_24")

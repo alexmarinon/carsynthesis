@@ -33,7 +33,7 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    | field | values |
    |---|---|
    | `position` | `exhaust`, `engine_bay`, `interior`, `intake`, `exterior` |
-   | `kind` | `idle`, `rev` (free-rev blips), `sweep` (slow climb), `hold` (steady RPM), `pull` (steady RPM under load, as on a dyno), `coast` (closed throttle, steady or slowly falling), `cold_start`, `limiter`, `driving` |
+   | `kind` | `idle`, `rev` (free-rev blips), `sweep` (slow climb), `hold` (steady RPM), `pull` (steady RPM under load, as on a dyno), `coast` (closed throttle, steady or slowly falling), `cold_start`, `limiter`, `driving`, `shut_off` (switched off from idle), `pops` (bangs to cut out) |
 
    `carsynth new` guesses labels from file names and writes `TODO` where a name says nothing or names two
    positions. Of two kinds in one name the one ranking higher in `cold_start`, `limiter`, `sweep`, `rev`,
@@ -80,6 +80,10 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    The labels carry assumptions: a `rev` or `sweep` is taken to start or end at idle, a `limiter` clip to
    reach the redline. When the description says otherwise (a pull from 3000, a soft limiter at 4500), set
    `rpm_hint`; a stated range overrides the assumption.
+
+   `shut_off` and `pops` clips become samples and feed no loop. Begin a `shut_off` about 0.2 s before the key is turned, while the
+   engine still idles. `pops: [time, ...]` lists single bangs by their first sharp swing, in file time: on a `pops` clip, or on a
+   rev or coast that also feeds loops. Leave clipped ones out. Both get their level from the idle of the same recording.
 
    A recording that holds several things (the audio of a video: a cold start, then an idle, then revs) is
    listed once per part, each entry with its own `position`, `kind` and `trim`; the parts may not overlap.
@@ -215,10 +219,11 @@ do not process real recordings until it prints `SELFTEST PASSED`.
    nothing links: each group is matched within itself. Leave the option off for files from one session.
 
    `level: smooth` (the default) fits one level curve through the loops, `equal` gives every loop the same
-   level for a player that sets the volume itself; `natural_db` in `loops.json` then holds the recorded curve.
+   level for a player that sets the volume itself; `volume` in `loops.json` is then what to play each loop at, and
+   `natural_db` the recorded curve.
 
 5. **Deliver** the zip in `cars/<slug>/out/` (named `<car.slug>_loops.zip` after the slug in `car.yaml`;
-   it holds the loops, start samples, exports, `loops.json` and the report) and `report.html` to the user,
+   it holds the loops, start, stop and pop samples, exports, `loops.json` and the report) and `report.html` to the user,
    and state plainly how many loops are A / B / C and which RPM ranges are missing.
 
 6. **Commit** `cars/<slug>/car.yaml` and `cars/<slug>/raw/`. `work/` and `out/` are build products and stay

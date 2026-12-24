@@ -102,7 +102,7 @@ details > summary { cursor: pointer; color: var(--ink2); margin-top: 6px; }
 
   <section class="card" id="playerCard">
     <h2>Engine preview</h2>
-    <p class="sub">Crossfades neighbouring loops and pitch-shifts them to the current RPM, the way a game engine would.</p>
+    <p class="sub">Crossfades neighbouring loops and pitch-shifts them to the current RPM, the way a game engine would, at the <code>volume</code> each has in loops.json. The idle hunts a little, as in the README; starts, shut-offs and pops play where the car has them.</p>
     <div class="player">
       <div>
         <div class="hero"><span id="rpmNow">0</span><small>rpm</small></div>
@@ -143,7 +143,7 @@ details > summary { cursor: pointer; color: var(--ink2); margin-top: 6px; }
 
   <section class="card" id="shotsCard" hidden>
     <h2>One-shots</h2>
-    <p class="sub">Engine starts cut from the cold-start recordings, level-matched to the idle loop.</p>
+    <p class="sub">Starts and shut-offs, level-matched to the idle loop, and single pops for the lift-off, level-matched to the off-throttle loops.</p>
     <div class="scroll"><table id="shots"></table></div>
   </section>
 
@@ -235,7 +235,8 @@ function ensureCtx() {
 
 const redline = D.engine.redline_rpm;
 const idleOf = (position) => { const l = D.loops.find((x) => x.position === position && x.load === "any"); return l ? l.rpm : D.engine.idle_rpm; };
-const state = { position: D.positions[0], rpm: idleOf(D.positions[0]), throttle: 0, pedal: false, manual: false, voices: [] };
+const state = { position: D.positions[0], rpm: idleOf(D.positions[0]), throttle: 0, pedal: false, manual: false, voices: [], start: null, runsAt: 0, stopping: false, due: [] };
+const START_FADE_S = 0.6, JOIN_S = 0.3, OUT_S = 0.12, FADE = 0.75;
 
 function layers(position) {
   const mine = D.loops.filter((l) => l.position === position);
@@ -253,26 +254,57 @@ function rpmRange() {
   if (!mine.length) return [idle, redline];
   return [Math.min(idle, ...mine), Math.max(...mine) * 1.08];
 }
-async function startVoices() {
-  stopVoices();
+const shotsOf = (kind) => (D.oneshots || []).filter((o) => o.position === state.position && o.kind === kind);
+function playShot(buf, volume, at) {
+  const src = ctx.createBufferSource(), gain = ctx.createGain();
+  src.buffer = buf; gain.gain.value = volume;
+  src.connect(gain).connect(master); src.start(at);
+  return { src, gain };
+}
+async function startVoices(cold = false) {
+  const take = state.take = {};
+  const shot = cold ? shotsOf("start").find((o) => o.volume !== null) : null;
   const { on, off } = layers(state.position);
   const all = [...new Set([...on, ...off])];
+  const [bufs, shotBuf] = await Promise.all([Promise.all(all.map(bufferFor)), shot ? bufferFor(shot) : null,
+    ...[...shotsOf("stop"), ...shotsOf("pop")].map(bufferFor)]);
+  if (state.take !== take) return;                             // stopped, or another position chosen, while this one was decoding
+  stopVoices();
   const t0 = ctx.currentTime + 0.05;
-  for (const loop of all) {
-    const buf = await bufferFor(loop);
+  const engine = state.engine = ctx.createGain();
+  engine.connect(master);
+  state.runsAt = t0;
+  if (shot) {
+    state.start = playShot(shotBuf, shot.volume, t0);
+    state.runsAt = t0 + Math.max(0, shotBuf.duration - START_FADE_S);
+    engine.gain.setValueAtTime(0, 0); engine.gain.setValueAtTime(0, state.runsAt); engine.gain.linearRampToValueAtTime(1, state.runsAt + JOIN_S);
+    state.rpm = idleOf(state.position); state.throttle = 0;
+  }
+  for (const [i, loop] of all.entries()) {
     const src = ctx.createBufferSource();
-    src.buffer = buf; src.loop = true;
+    src.buffer = bufs[i]; src.loop = true; src.playbackRate.value = state.rpm / loop.rpm;
     const gain = ctx.createGain();
     gain.gain.value = 0;
-    src.connect(gain).connect(master);
+    src.connect(gain).connect(engine);
     src.start(t0);
     state.voices.push({ loop, src, gain });
   }
   state.layerOn = on; state.layerOff = off;
+  running = true;
+  if (!state.stopping) { $("power").disabled = false; $("power").textContent = "Stop engine"; }
+}
+function skipStart() {
+  const now = ctx.currentTime;
+  if (!state.start || now >= state.runsAt) return;
+  state.start.gain.gain.setTargetAtTime(0, now, 0.05); state.start.src.stop(now + 0.4);
+  state.engine.gain.cancelScheduledValues(0); state.engine.gain.setValueAtTime(0, now); state.engine.gain.setTargetAtTime(1, now, 0.05);
+  state.runsAt = now;
 }
 function stopVoices() {
   for (const v of state.voices) { try { v.src.stop(); } catch (e) {} v.gain.disconnect(); }
   state.voices = [];
+  if (state.start) { try { state.start.src.stop(); } catch (e) {} state.start.gain.disconnect(); state.start = null; }
+  if (state.engine) { state.engine.disconnect(); state.engine = null; }
 }
 function layerWeights(layer, rpm) {
   const w = new Map();
@@ -284,22 +316,40 @@ function layerWeights(layer, rpm) {
   while (layer[i + 1].rpm < rpm) i++;
   const lo = layer[i], hi = layer[i + 1];
   const f = Math.log(rpm / lo.rpm) / Math.log(hi.rpm / lo.rpm);
-  w.set(lo.id, Math.cos(f * Math.PI / 2));
-  w.set(hi.id, (w.get(hi.id) || 0) + Math.sin(f * Math.PI / 2));
+  w.set(lo.id, (1 - f) ** FADE);
+  w.set(hi.id, f ** FADE);
   return w;
+}
+const hunt = { x: 0, w: 0, now: 1 };                          // the idle control never holds an engine quite still
+function drift(dt) {
+  const gauss = Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
+  hunt.x += -hunt.x / 0.6 * dt + Math.sqrt(2 * dt / 0.6) * gauss;
+  hunt.w += (hunt.x - hunt.w) * dt / 0.15;
+  const near = 1 - (state.rpm / idleOf(state.position) - 1) / 0.5;
+  hunt.now = 1 + (state.manual ? 0 : 0.012 * hunt.w * Math.min(1, Math.max(0, near)));
+}
+let lastPop = null;
+function pop() {
+  const all = shotsOf("pop"), choice = all.filter((o) => o !== lastPop || all.length === 1);
+  if (!choice.length) return;
+  lastPop = choice[Math.floor(Math.random() * choice.length)];
+  let volume = 0;
+  for (const [id, g] of layerWeights(state.layerOff, state.rpm)) volume += g * D.loops.find((l) => l.id === id).volume;
+  bufferFor(lastPop).then((buf) => { if (running) playShot(buf, 0.63 * volume, 0); });
 }
 function applyMix() {
   if (!running) return;
   const thr = state.throttle;
-  const won = layerWeights(state.layerOn, state.rpm), woff = layerWeights(state.layerOff, state.rpm);
-  const gOn = Math.sin(thr * Math.PI / 2), gOff = Math.cos(thr * Math.PI / 2);
+  const rpm = state.rpm * hunt.now;
+  const won = layerWeights(state.layerOn, rpm), woff = layerWeights(state.layerOff, rpm);
+  const gOn = thr ** FADE, gOff = (1 - thr) ** FADE;
   const now = ctx.currentTime;
   const active = [];
   for (const v of state.voices) {
-    const a = (won.get(v.loop.id) || 0) * gOn, b = (woff.get(v.loop.id) || 0) * gOff;
-    const g = Math.sqrt(a * a + b * b);
-    v.gain.gain.setTargetAtTime(g, now, 0.02);
-    v.src.playbackRate.setTargetAtTime(Math.min(4, Math.max(0.25, state.rpm / v.loop.rpm)), now, 0.02);
+    const a = won.get(v.loop.id) || 0, b = woff.get(v.loop.id) || 0;
+    const g = state.layerOn.includes(v.loop) && state.layerOff.includes(v.loop) ? thr * a + (1 - thr) * b : a * gOn + b * gOff;
+    v.gain.gain.setTargetAtTime(g * v.loop.volume, now, 0.02);
+    v.src.playbackRate.setTargetAtTime(rpm / v.loop.rpm, now, 0.02);
     if (g > 0.02) active.push([v.loop, g]);
   }
   const mix = $("mix");
@@ -335,34 +385,58 @@ let lastT = null;
 function tick(t) {
   const dt = lastT === null ? 0 : Math.min(0.1, (t - lastT) / 1000);
   lastT = t;
-  if (!state.manual) {
+  if (!state.manual && !(running && ctx.currentTime < state.runsAt)) {
     const [lo, hi] = rpmRange();
     const target = state.pedal ? hi : Math.max(lo, idleOf(state.position));
-    const tau = state.pedal ? 0.9 : 1.4;
+    const tau = state.pedal ? 0.9 : state.stopping ? 0.5 : 1.4;
     state.rpm += (target - state.rpm) * (1 - Math.exp(-dt / tau));
     const thrTarget = state.pedal ? 1 : 0;
     state.throttle += (thrTarget - state.throttle) * (1 - Math.exp(-dt / 0.06));
+    if (running && state.due.length && state.rpm < state.due[0]) { state.due.shift(); pop(); }
+    if (state.stopping && state.rpm < 1.1 * idleOf(state.position)) shutOff();
   }
+  drift(dt);
   showRpm();
   applyMix();
   requestAnimationFrame(tick);
 }
-async function power(on) {
-  if (on) {
-    stopSolo();
-    ensureCtx();
-    await startVoices();
-    running = true;
-    $("power").textContent = "Stop engine";
-  } else {
-    running = false;
-    stopVoices();
-    $("mix").replaceChildren();
-    $("power").textContent = "Start engine";
+function silence() {
+  running = false; state.take = null; state.stopping = false; state.due = [];
+  stopVoices();
+  $("mix").replaceChildren();
+  $("power").disabled = false; $("power").textContent = "Start engine";
+}
+async function shutOff() {
+  state.stopping = false;
+  const engine = state.engine, stop = shotsOf("stop").find((o) => o.volume !== null), now = ctx.currentTime;
+  if (stop) playShot(await bufferFor(stop), stop.volume, 0);
+  engine.gain.cancelScheduledValues(0); engine.gain.setValueAtTime(1, now); engine.gain.linearRampToValueAtTime(0, now + OUT_S);
+  setTimeout(() => { if (state.engine === engine) silence(); }, 1000 * OUT_S + 50);
+}
+async function power(on, atOnce = false) {
+  if (!on) {
+    if (atOnce || state.manual || !shotsOf("stop").length || ctx.currentTime < state.runsAt) { silence(); return; }
+    state.stopping = true; state.pedal = false; state.due = [];
+    $("power").disabled = true; $("power").textContent = "Stopping…";
+    return;
   }
+  if ($("power").disabled) return;
+  stopSolo();
+  ensureCtx();
+  $("power").disabled = true; $("power").textContent = "Loading…";
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));       // so that the word is on the screen while the loops are decoded
+  await startVoices(!state.manual);
 }
 $("power").onclick = () => power(!running);
-function setPedal(down) { state.pedal = down; $("pedal").classList.toggle("down", down); if (down && !running) power(true); }
+function setPedal(down) {
+  $("pedal").classList.toggle("down", down);
+  if (state.stopping) return;
+  if (state.pedal && !down && running && state.rpm > 0.43 * redline) {
+    state.due = Array.from({ length: 1 + Math.floor(3 * Math.random()) }, () => redline * (0.17 + 0.17 * Math.random())).sort((a, b) => b - a);
+  }
+  state.pedal = down;
+  if (down) { state.due = []; if (running) skipStart(); else power(true); }
+}
 $("pedal").addEventListener("pointerdown", (e) => { e.preventDefault(); $("pedal").setPointerCapture(e.pointerId); setPedal(true); });
 $("pedal").addEventListener("pointerup", () => setPedal(false));
 $("pedal").addEventListener("pointercancel", () => setPedal(false));
@@ -395,7 +469,7 @@ $("thrSlider").oninput = (e) => { state.throttle = Number(e.target.value); };
       $("positions").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
       drawMeter();
       state.rpm = Math.min(Math.max(state.rpm, rpmRange()[0]), rpmRange()[1]);
-      if (running) await startVoices();
+      if (running || state.take) await startVoices(!running && !state.manual);
     };
     $("positions").append(b);
   }
@@ -412,7 +486,7 @@ async function playSolo(loop, btn) {
   const same = solo && solo.loop === loop;
   stopSolo();
   if (same) return;
-  if (running) await power(false);
+  if (running || state.take) await power(false, true);
   ensureCtx();
   const src = ctx.createBufferSource();
   src.buffer = await bufferFor(loop); src.loop = true;
@@ -456,9 +530,9 @@ function drawCoverage() {
 /* ---------- loops table ---------- */
 (function loopsTable() {
   const t = $("loops");
-  const cols = ["Position", "Load", "RPM", "Length", "Cycles", "Grade", "Source", "Pitch error", "Seam", "Harmonicity", "Notes", ""];
+  const cols = ["", "Position", "Load", "RPM", "Length", "Cycles", "Grade", "Source", "Pitch error", "Seam", "Harmonicity", "Notes"];
   const head = el("tr");
-  cols.forEach((c, i) => head.append(el("th", i < 2 || i === 5 || i === 10 ? { class: "l" } : {}, c)));
+  cols.forEach((c, i) => head.append(el("th", i < 3 || i === 6 || i === 11 ? { class: "l" } : {}, c)));
   t.append(head);
   const gradeInfo = { A: ["good", "A · Good"], B: ["warn", "B · Check"], C: ["crit", "C · Poor"] };
   for (const l of D.loops) {
@@ -472,6 +546,7 @@ function drawCoverage() {
     const ptd = el("td"); ptd.append(play);
     const m = l.metrics || {};
     tr.append(
+      ptd,
       el("td", { class: "l" }, posLabel(l.position) + (l.derived ? " (derived)" : "")),
       el("td", { class: "l" }, loadLabel[l.load]),
       el("td", {}, fmt(l.rpm)),
@@ -483,7 +558,6 @@ function drawCoverage() {
       el("td", {}, fmt(m.seam, 2)),
       el("td", {}, m.hnr_db === undefined ? "–" : fmt(m.hnr_db, 1) + " dB"),
       el("td", { class: "l muted notes" }, (l.reasons || []).join("; ")),
-      ptd,
     );
     t.append(tr);
   }
@@ -496,14 +570,14 @@ function drawCoverage() {
   $("shotsCard").hidden = false;
   const t = $("shots");
   const head = el("tr");
-  [["Position", "l"], ["Sample", "l"], ["Length", ""], ["Cut from", "l"], ["", ""]].forEach(([c, cls]) => head.append(el("th", cls ? { class: cls } : {}, c)));
+  [["", "l"], ["Position", "l"], ["Sample", "l"], ["Length", ""], ["Cut from", "l"]].forEach(([c, cls]) => head.append(el("th", cls ? { class: cls } : {}, c)));
   t.append(head);
   for (const o of shots) {
     const tr = el("tr");
     const play = el("button", { class: "btn play", "aria-label": "Play sample" }, "▶");
     play.onclick = async () => {
       stopSolo();
-      if (running) await power(false);
+      if (running || state.take) await power(false, true);
       ensureCtx();
       const src = ctx.createBufferSource();
       src.buffer = await bufferFor(o);
@@ -513,8 +587,8 @@ function drawCoverage() {
       play.textContent = "■";
     };
     const ptd = el("td"); ptd.append(play);
-    tr.append(el("td", { class: "l" }, posLabel(o.position)), el("td", { class: "l" }, o.name), el("td", {}, fmt(o.duration, 2) + " s"),
-      el("td", { class: "l muted" }, o.source), ptd);
+    tr.append(ptd, el("td", { class: "l" }, posLabel(o.position)), el("td", { class: "l" }, o.name), el("td", {}, fmt(o.duration, 2) + " s"),
+      el("td", { class: "l muted" }, o.source));
     t.append(tr);
   }
 })();

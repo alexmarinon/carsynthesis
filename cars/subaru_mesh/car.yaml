@@ -15,6 +15,7 @@ clips:
     position: exhaust
     kind: rev
     trim: [6.9, 14.6]
+    pops: [8.07, 11.485, 11.69]
     anchors: [[6.9, 720], [7, 765], [7.1, 850], [7.2, 990], [7.3, 1160], [7.4, 1305], [7.5, 1420], [7.6, 1530],
               [7.7, 1570], [7.8, 1565], [7.9, 1485], [8, 1420], [8.1, 1330], [8.2, 1230], [8.3, 1080], [8.4, 980],
               [8.5, 955], [8.6, 945], [8.7, 935], [8.8, 925], [8.9, 920], [9, 925], [9.1, 905], [9.2, 875],
@@ -55,6 +56,7 @@ clips:
     position: exhaust
     kind: rev
     trim: [22.35, 29.7]
+    pops: [27.57]
     anchors: [[22.4, 1815], [22.5, 2265], [22.6, 2765], [22.7, 3260], [22.8, 3645], [22.9, 3830], [23, 3840], [23.1, 3710],
               [23.2, 3585], [23.3, 3525], [23.4, 3465], [23.5, 3365], [23.6, 3310], [23.7, 3455], [23.8, 3650], [23.9, 3565],
               [24, 3460], [24.1, 3370], [24.2, 3430], [24.3, 3640], [24.4, 3810], [24.5, 3705], [24.6, 3565], [24.7, 3505],
@@ -131,10 +133,21 @@ clips:
     guide: true
     checked: true
     notes: "2003 Impreza, start up, idle, launch limiter, by t33kno, https://freesound.org/s/369797/ (CC0; the 128 kbit/s preview). The fall from the limiter to idle. Guide: the firing line, read by hand and refined; with it the harmonics lie level at orders 1.5, 2, 2.5, 3.5 and 4.5 over the whole clip."
+  - file: raw/wrx_exhaust.mp3
+    position: exhaust
+    kind: shut_off
+    trim: [29.7, 30.75]
+    notes: "2003 Impreza WRX, 3-inch turbo-back exhaust, by ulose2piranha, https://freesound.org/s/273334/ (CC0; the 128 kbit/s preview). The key is turned at 29.87 s; the last strokes come at 30.49 s."
+  - file: raw/impreza_start.mp3
+    position: exhaust
+    kind: pops
+    trim: [22.3, 24.9]
+    pops: [22.403, 23.332, 23.473, 23.566, 23.707, 24.066, 24.241, 24.717]
+    notes: "2003 Impreza, start up, idle, launch limiter, by t33kno, https://freesound.org/s/369797/ (CC0; the 128 kbit/s preview). Bangs on the launch limiter; the loudest, at 23.85 s, is clipped and left out."
   - file: raw/sim_exhaust_on_1000.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 1000], [8, 1000]]
+    anchors: [[0, 1000], [20, 1000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -142,7 +155,7 @@ clips:
   - file: raw/sim_exhaust_off_1000.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 1000], [8, 1000]]
+    anchors: [[0, 1000], [20, 1000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -150,7 +163,7 @@ clips:
   - file: raw/sim_exhaust_idle.flac
     position: exhaust
     kind: idle
-    anchors: [[0, 800], [8, 800]]
+    anchors: [[0, 800], [20, 800]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -158,7 +171,7 @@ clips:
   - file: raw/sim_exhaust_on_1250.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 1250], [8, 1250]]
+    anchors: [[0, 1250], [20, 1250]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -166,7 +179,7 @@ clips:
   - file: raw/sim_exhaust_on_1500.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 1500], [8, 1500]]
+    anchors: [[0, 1500], [20, 1500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -174,7 +187,7 @@ clips:
   - file: raw/sim_exhaust_on_1750.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 1750], [8, 1750]]
+    anchors: [[0, 1750], [20, 1750]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -182,7 +195,7 @@ clips:
   - file: raw/sim_exhaust_on_2000.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 2000], [8, 2000]]
+    anchors: [[0, 2000], [20, 2000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -190,7 +203,7 @@ clips:
   - file: raw/sim_exhaust_on_2250.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 2250], [8, 2250]]
+    anchors: [[0, 2250], [20, 2250]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -198,7 +211,7 @@ clips:
   - file: raw/sim_exhaust_on_2500.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 2500], [8, 2500]]
+    anchors: [[0, 2500], [20, 2500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -206,7 +219,7 @@ clips:
   - file: raw/sim_exhaust_on_2750.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 2750], [8, 2750]]
+    anchors: [[0, 2750], [20, 2750]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -214,7 +227,7 @@ clips:
   - file: raw/sim_exhaust_on_3000.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 3000], [8, 3000]]
+    anchors: [[0, 3000], [20, 3000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -222,7 +235,7 @@ clips:
   - file: raw/sim_exhaust_on_3500.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 3500], [8, 3500]]
+    anchors: [[0, 3500], [20, 3500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -230,7 +243,7 @@ clips:
   - file: raw/sim_exhaust_on_4000.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 4000], [8, 4000]]
+    anchors: [[0, 4000], [20, 4000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -238,7 +251,7 @@ clips:
   - file: raw/sim_exhaust_on_4500.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 4500], [8, 4500]]
+    anchors: [[0, 4500], [20, 4500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -246,7 +259,7 @@ clips:
   - file: raw/sim_exhaust_on_5000.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 5000], [8, 5000]]
+    anchors: [[0, 5000], [20, 5000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -254,7 +267,7 @@ clips:
   - file: raw/sim_exhaust_on_5500.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 5500], [8, 5500]]
+    anchors: [[0, 5500], [20, 5500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -262,7 +275,7 @@ clips:
   - file: raw/sim_exhaust_on_6000.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 6000], [8, 6000]]
+    anchors: [[0, 6000], [20, 6000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -270,7 +283,7 @@ clips:
   - file: raw/sim_exhaust_on_6500.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 6500], [8, 6500]]
+    anchors: [[0, 6500], [20, 6500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -278,7 +291,7 @@ clips:
   - file: raw/sim_exhaust_on_7000.flac
     position: exhaust
     kind: pull
-    anchors: [[0, 7000], [8, 7000]]
+    anchors: [[0, 7000], [20, 7000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -286,7 +299,7 @@ clips:
   - file: raw/sim_exhaust_off_1250.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 1250], [8, 1250]]
+    anchors: [[0, 1250], [20, 1250]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -294,7 +307,7 @@ clips:
   - file: raw/sim_exhaust_off_1500.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 1500], [8, 1500]]
+    anchors: [[0, 1500], [20, 1500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -302,7 +315,7 @@ clips:
   - file: raw/sim_exhaust_off_1750.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 1750], [8, 1750]]
+    anchors: [[0, 1750], [20, 1750]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -310,7 +323,7 @@ clips:
   - file: raw/sim_exhaust_off_2000.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 2000], [8, 2000]]
+    anchors: [[0, 2000], [20, 2000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -318,7 +331,7 @@ clips:
   - file: raw/sim_exhaust_off_2250.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 2250], [8, 2250]]
+    anchors: [[0, 2250], [20, 2250]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -326,7 +339,7 @@ clips:
   - file: raw/sim_exhaust_off_2500.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 2500], [8, 2500]]
+    anchors: [[0, 2500], [20, 2500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -334,7 +347,7 @@ clips:
   - file: raw/sim_exhaust_off_2750.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 2750], [8, 2750]]
+    anchors: [[0, 2750], [20, 2750]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -342,7 +355,7 @@ clips:
   - file: raw/sim_exhaust_off_3000.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 3000], [8, 3000]]
+    anchors: [[0, 3000], [20, 3000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -350,7 +363,7 @@ clips:
   - file: raw/sim_exhaust_off_3500.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 3500], [8, 3500]]
+    anchors: [[0, 3500], [20, 3500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -358,7 +371,7 @@ clips:
   - file: raw/sim_exhaust_off_4000.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 4000], [8, 4000]]
+    anchors: [[0, 4000], [20, 4000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -366,7 +379,7 @@ clips:
   - file: raw/sim_exhaust_off_4500.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 4500], [8, 4500]]
+    anchors: [[0, 4500], [20, 4500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -374,7 +387,7 @@ clips:
   - file: raw/sim_exhaust_off_5000.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 5000], [8, 5000]]
+    anchors: [[0, 5000], [20, 5000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -382,7 +395,7 @@ clips:
   - file: raw/sim_exhaust_off_5500.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 5500], [8, 5500]]
+    anchors: [[0, 5500], [20, 5500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -390,7 +403,7 @@ clips:
   - file: raw/sim_exhaust_off_6000.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 6000], [8, 6000]]
+    anchors: [[0, 6000], [20, 6000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -398,7 +411,7 @@ clips:
   - file: raw/sim_exhaust_off_6500.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 6500], [8, 6500]]
+    anchors: [[0, 6500], [20, 6500]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -406,7 +419,7 @@ clips:
   - file: raw/sim_exhaust_off_7000.flac
     position: exhaust
     kind: coast
-    anchors: [[0, 7000], [8, 7000]]
+    anchors: [[0, 7000], [20, 7000]]
     exact: true
     notes: "simulated"
     layer: sim
@@ -419,9 +432,9 @@ output:
   level: equal
   tone: smooth
   variety: 1.5
-  match_recordings: [wrx_exhaust.mp3, impreza_start.mp3]
+  match_recordings: [wrx_exhaust.mp3]
   layers: {sim: {850: -9, 1500: 0, 3000: 0, 4000: 3, 4500: 10}}
-  eq: {700: 0, 1500: 3, 3000: 4, 5000: 1, 8000: -2}
+  eq: {110: 0, 180: -2.5, 290: 0, 700: 0, 1500: 3, 3000: 4, 5000: 1, 8000: -2}
 
 derive:
   - position: exterior

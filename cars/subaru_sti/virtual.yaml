@@ -8,7 +8,7 @@ redline_rpm: 7000
 firing_order: [1, 3, 2, 4]
 # Unequal-length headers: the pipes of cylinders 2 and 4 cross under the engine to the turbo side. Two early, strong
 # pulses then two late, weak ones per cycle: that is the rumble.
-header_m: {1: 0.35, 3: 0.45, 2: 0.95, 4: 1.05}
+header_m: {1: 0.35, 3: 0.45, 2: 1.05, 4: 1.15}
 turbo: true
 exhaust_m: 3.4
 muffler: 0.45

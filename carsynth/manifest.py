@@ -16,7 +16,8 @@ from anyascii import anyascii
 from .position import PRESETS as _PRESETS
 
 POSITIONS = ("exhaust", "engine_bay", "interior", "intake", "exterior")
-KINDS = ("idle", "rev", "sweep", "hold", "pull", "coast", "cold_start", "limiter", "driving")
+KINDS = ("idle", "rev", "sweep", "hold", "pull", "coast", "cold_start", "limiter", "driving", "shut_off", "pops")
+EFFECTS = ("shut_off", "pops")                        # cut out as samples; no loop is built from them
 LOADS = ("on", "off")
 LEVEL_MODES = ("smooth", "natural", "equal")
 TONE_MODES = ("natural", "smooth")
@@ -41,6 +42,8 @@ POSITION_WORDS = {
 WEAK_POSITION_WORDS = {"exhaust": r"rear", "engine_bay": r"engine", "interior": r"inside|in ?car", "exterior": r"outside"}
 KIND_WORDS = {
     "cold_start": r"(cold|warm|hot) ?starts?|start ?ups?|starting",
+    "shut_off": r"(shut|turn|switch)(s|ed|ing|ting)? ?(off|down)",
+    "pops": r"pops?|popping|back ?fires?|crackles?",
     "limiter": r"rev ?limit(er|ers|ing)?|limiter|bouncing",
     "sweep": r"sweeps?|sweeping|slow revs?",
     "hold": r"hold(s|ing)?|held|steady|constant",
@@ -106,6 +109,7 @@ class Clip:
     setup: str = ""             # clips recorded alike (microphone, place, level); without it: those of one file
     shared: bool = False        # the file holds other clips as well; `trim` says which part of it this one is
     exact: bool = False         # the anchors are the RPM itself, known to the revolution: nothing is tracked
+    pops: tuple = ()            # file times of single bangs, to cut out as samples
 
     @property
     def id(self) -> str:
@@ -173,7 +177,7 @@ class Manifest:
     def positions(self) -> list:
         seen = []
         for c in self.clips:
-            if c.use and c.position not in seen:
+            if c.use and c.kind not in EFFECTS and c.position not in seen:
                 seen.append(c.position)
         return seen
 
@@ -216,6 +220,7 @@ def guess_labels(text: str) -> tuple:
     elif not aside and all(w in FILLER or w.isdigit() or len(w) == 1 for w in t.split()):
         positions, kinds = positions or weak_positions, kinds or weak_kinds
     position = positions[0] if len(positions) == 1 else None
+    kinds = [k for k in kinds if k not in EFFECTS] or kinds            # 'idle and shut off', 'revs with pops': name what loops come from
     ranked = [k for k in KIND_ORDER if k in kinds]
     kind = kinds[0] if len(kinds) == 1 else ranked[0] if kinds and len(ranked) == len(kinds) else None
     return position, kind
@@ -294,7 +299,8 @@ def _load(path: Path) -> Manifest:
     clips = []
     for i, c in enumerate(_require(raw, "clips", "car.yaml")):
         where = f"clips[{i}]"
-        _known(c, ("file", "position", "kind", "notes", "trim", "rpm_hint", "anchors", "guide", "exact", "setup", "layer", "use", "checked"), where)
+        _known(c, ("file", "position", "kind", "notes", "trim", "rpm_hint", "anchors", "guide", "exact", "setup", "layer", "use", "checked", "pops"), where)
+        where += f" ({c['file']})" if c.get("file") else ""
         pos, kind = str(_require(c, "position", where)), str(_require(c, "kind", where))
         if pos not in POSITIONS:
             raise ManifestError(f"{where}: position '{pos}' not in {POSITIONS}")
@@ -320,6 +326,13 @@ def _load(path: Path) -> Manifest:
         if trim and any(not trim[0] <= t <= trim[1] for t, _ in anchors):
             raise ManifestError(f"{where}: an anchor lies outside trim {list(trim)}; anchor times count from the start of "
                                 "the file, not of the trimmed part")
+        pops = c.get("pops") or []
+        if not isinstance(pops, list) or any(not isinstance(t, (int, float)) or not math.isfinite(t) or not (trim or (0, math.inf))[0] <= t <= (trim or (0, math.inf))[1] for t in pops):
+            raise ManifestError(f"{where}: pops is a list of the times of single bangs, in seconds from the start of the file and within trim")
+        if kind == "pops" and not pops:
+            raise ManifestError(f"{where}: kind pops needs the times of the bangs, e.g. pops: [22.4, 23.33]")
+        if kind in EFFECTS and c.get("layer"):
+            raise ManifestError(f"{where}: a {kind} clip feeds no loop, so it cannot be part of a layer")
         if not isinstance(c.get("setup"), (str, int, float, type(None))) or isinstance(c.get("setup"), bool) or c.get("setup") == "":
             raise ManifestError(f"{where}: setup is a name for clips recorded alike, e.g. setup: phone at the kerb")
         for key in ("use", "checked", "guide", "exact"):
@@ -331,7 +344,8 @@ def _load(path: Path) -> Manifest:
             raise ManifestError(f"{where}: exact: true needs two or more anchors at different times and no guide; the RPM runs straight from one to the next")
         clip = Clip(str(_require(c, "file", where)), pos, kind, str(c.get("notes", "")), trim, lo, hi,
                     anchors, bool(c.get("use", True)), bool(c.get("checked", False)), bool(c.get("guide", False)),
-                    str(c.get("layer") or ""), "" if c.get("setup") is None else str(c["setup"]), exact=bool(c.get("exact", False)))
+                    str(c.get("layer") or ""), "" if c.get("setup") is None else str(c["setup"]), exact=bool(c.get("exact", False)),
+                    pops=tuple(sorted(float(t) for t in pops)))
         if not (path.parent / clip.file).exists():
             raise ManifestError(f"{where}: file not found: {clip.file}")
         clips.append(clip)
@@ -356,8 +370,8 @@ def _load(path: Path) -> Manifest:
     if dup:
         same = "; ".join(" and ".join(c.label for c in clips if c.id == i) for i in sorted(dup))
         raise ManifestError(f"clip file names must differ in their letters and digits: {same}")
-    if not any(c.use for c in clips):
-        raise ManifestError("car.yaml lists no recording to use (clips is empty, or every clip has use: false)")
+    if not any(c.use and c.kind not in EFFECTS for c in clips):
+        raise ManifestError("car.yaml lists no recording to use (clips is empty, every clip has use: false, or there are only shut-offs and pops)")
     o = raw.get("output") or {}
     _known(o, ("rpms", "spacing", "step", "semitones", "loads", "positions", "loop_seconds", "sample_rate", "bit_depth", "tone",
                "format", "level", "peak_dbfs", "export", "match_recordings", "layers", "variety", "eq"), "output")

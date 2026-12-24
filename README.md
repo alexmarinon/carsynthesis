@@ -3,7 +3,7 @@
 `carsynth` turns labelled recordings of one car (MP3, WAV, M4A, anything ffmpeg reads) into
 
 - seamless **constant-RPM loops** for every microphone position, on-throttle and off-throttle,
-- **engine-start samples**,
+- **engine-start, shut-off and pop samples**,
 - a **QA report** (`report.html`) with an RPM overlay on every recording, a grade for every loop and an
   engine you can rev in the browser.
 
@@ -60,6 +60,8 @@ on the way up.
 | coasting in gear, foot off, 3 s at a few RPMs | `coast` | the best off-throttle loops; say what RPM |
 | a few blips | `rev` | fills gaps; thin on its own |
 | cold start | `cold_start` | engine-start sample |
+| switching off from a warm idle | `shut_off` | engine-stop sample; begin while it still idles |
+| pops and bangs of the exhaust | `pops` with their times | single pops to play on a lift-off |
 | cold or fast idle | `idle` with `rpm_hint` | an idle loop at that RPM; say what RPM it sat at |
 | bouncing off the limiter | `limiter` | top of the range |
 
@@ -86,7 +88,7 @@ engine:
 clips:
   - file: raw/exhaust_idle.mp3
     position: exhaust   # exhaust | engine_bay | interior | intake | exterior
-    kind: idle          # idle | rev | sweep | hold | pull | coast | cold_start | limiter | driving
+    kind: idle          # idle | rev | sweep | hold | pull | coast | cold_start | limiter | driving | shut_off | pops
   - file: raw/exhaust_hold.mp3
     position: exhaust
     kind: hold
@@ -100,6 +102,7 @@ clips:
     # exact: true                         # the RPM is known, straight from anchor to anchor; nothing is tracked
     # layer: second                       # a second voice, blended under the first (output.layers)
     # setup: phone at the kerb            # clips recorded alike; by default those of one file (match_recordings)
+    # pops: [8.07, 11.49]                 # times of single bangs, cut out as samples; the clip still feeds its loops
     checked: true                         # the RPM overlay of this clip was compared with its spectrogram
   - file: raw/walkaround_video.mp3        # one recording, several parts: list it once per part,
     position: exhaust                     # each with its own trim; parts may not overlap
@@ -152,11 +155,11 @@ Everything about a car that changes the result lives in this file, so a build ca
 ```
 cars/<slug>/out/
   loops/<position>/<slug>_<position>_<idle|on|off>_<rpm>.wav
-  oneshots/<position>/<slug>_<position>_start.wav
-  loops.json            exact RPM, cycles, grade, gain and sources of every loop
+  oneshots/<position>/<slug>_<position>_<start|stop|pop1|pop2...>.wav
+  loops.json            exact RPM, cycles, volume, grade and sources of every loop, and how to join the samples
   report.html
   export/<preset>/...   only when output.export is set
-  <slug>_loops.zip      with --zip, or when an older one is there: loops, start samples, exports, loops.json and the report
+  <slug>_loops.zip      with --zip, or when an older one is there: loops, samples, exports, loops.json and the report
 ```
 
 `<slug>` is `car.slug` in `car.yaml`.
@@ -171,15 +174,20 @@ cars/<slug>/out/
   of the two is short near an RPM the builder fills in from the other and says how much.
 - With `rpms: auto`, loops sit on the `step` grid and at every RPM a `hold` recording sits at; a grid
   RPM within 6 % of a held one gives way to it (4000 becomes 4010), for every position.
+- `volume` in `loops.json` (0 to 1) is what to play each loop at, times the crossfade; the start sample has one too. It follows
+  how the loudness of the car changed over revs and throttle in the recordings, by ear, with a little under half of the range: a
+  real one can be 40 dB louder at the redline than at idle, which leaves nothing of the idle on a phone. Loops of equal power are
+  not equally loud: the deep bass of an idle counts for little, and `volume` makes up for that. How wide the range is
+  is a matter of taste: `volume ** 1.5` opens it (nearer to a real car heard from one spot), `volume ** 0.7` closes it (small speakers).
 - `natural_db` in `loops.json` is the level each loop was recorded at, against the loudest one of its position:
-  a volume curve for loops built with `level: equal`. It means something only where the recordings share a
+  the measured curve behind `volume`. Both mean something only where the recordings share a
   level (one recording session, or `match_recordings`).
 - Clips with a `layer` make loops of their own, which are blended under the loops of the clips without one: same RPM,
   same number of engine cycles, their first engine orders brought into phase so that none cancels. A layer idles where
   the main voice does. Where only one voice has a loop it stands alone, at the level the main voice had where both
   last sound. Simulated clips (`exact`) of a layer keep their level against each other when recordings are matched,
-  and a layer that has a loop for each of the main voice's and more also sets the level of them all (`natural_db`), as
-  revs recorded without load say little about how loud a driven car is. `cars/subaru_mesh` is an example: real
+  and a layer that goes on above the main voice and has a loop for most of its own also sets the level of them all
+  (`natural_db`), as revs recorded without load say little about how loud a driven car is. `cars/subaru_mesh` is an example: real
   recordings up to 4500 rpm, a simulated engine that fades in beneath them and carries on to the redline.
 - `variety`: a rev passes an RPM in a fraction of a second, so its loops are spliced from few engine cycles, and a short
   pattern that comes round is heard as a machine. This takes in more cycles, from a little further away, and strings them so
@@ -200,13 +208,39 @@ cars/<slug>/out/
 The start sample ends at idle: its fade lies where the engine comes down to the RPM of the idle loop, at the level of that
 loop. An engine that catches is far louder than its idle, and that jump is what makes a start, so it is not compressed: all
 loops of the car are turned down instead, alike and by up to 6 dB, as far as the peaks of the start need. What is over after
-that lowers the start sample; `level_vs_idle_db` in `loops.json` then says by how much. Raise the sample by that much, or start
-the idle loop that much quieter, for a crossfade without a step.
+that lowers the start sample; `level_vs_idle_db` in `loops.json` then says by how much. Its `volume`
+makes up for that.
+
+Several idles are told apart: the start leads to the idle loop nearest the RPM at which it settles (`idle_loop_rpm`). When it
+settles near none of them, the report says that the pitch will jump there.
+
+Positions that are derived, or simulated, have a start, a stop and pops of their own; play the one of the position in use.
+
+## Playing them
+
+A game needs the crossfades above and a few small things around them. The preview in `report.html` does all of this, so its
+script can be read as an example.
+
+- **Start.** Play the sample at its `volume`. At `idle_from_s` into it (0.6 s before its end) start the idle loop and bring it in
+  over `idle_in_s`; the sample fades out by itself. An idle loop that starts only when the sample has ended leaves a hole.
+- **Stop.** Let the revs fall to idle, then start the stop sample at its `volume` and take the loops out over `idle_out_s`.
+- **Idle.** A held RPM is the one thing a real idle never has. Let it hunt a little, and drive every loop with the one RPM that
+  comes out; fade the hunting out by one and a half times the idle RPM. Every frame of `dt` seconds:
+
+  ```
+  x += -x / 0.6 * dt + sqrt(2 * dt / 0.6) * gauss()      # gauss(): normally distributed, mean 0, spread 1
+  w += (x - w) * dt / 0.15
+  rpm_heard = rpm * (1 + 0.012 * w)
+  ```
+- **Pops.** After a lift-off from high revs (above about 40 % of the redline) play one to three of them while the revs fall through the lower third of the range,
+  never the same one twice running. Their level is made for the `volume` of the `off` loop then sounding, times 0.6 at low revs. At a
+  limiter cut the `on` loops for some 50 ms and play one into the gap at up to twice their volume; under a sounding loop
+  it would not be heard.
 
 ## A car without recordings
 
 `carsynth simulate cars/<slug>` renders the recordings of an engine described in `cars/<slug>/virtual.yaml` (firing order,
-header pipe lengths per cylinder, turbo, exhaust length, muffler, RPMs) and writes a `car.yaml` for them; `carsynth build`
+header pipe lengths per cylinder, turbo, exhaust length, muffler, RPMs, seconds per clip) and writes a `car.yaml` for them; `carsynth build`
 then makes loops from them like from any upload. `cars/subaru_sti/virtual.yaml` is an example: its unequal header pipes are
 what makes it rumble. The engine's character comes from the header lengths alone, not from the layout name: for a cross-plane
 V8 make the pipes of one bank 0.3 to 0.6 m longer than those of the other, or it sounds as even as a flat-plane one. A simulated car has exact RPM and a clean, even ladder, but it is a model, not the car: grades say
@@ -215,7 +249,7 @@ that a loop is technically sound, not that it sounds like the real one. Recordin
 
 A real exhaust never makes the same sound twice, and an engine that does is heard as a synthesizer. So no two combustions
 of the model are alike, the gas they push out is turbulent, and pipes, tailpipes, muffler skin, engine and air box are
-heard in a yard and not in a void; the place adds no colour that stays put while the revs move, as a honk would. How much of the sound repeats was set by recordings of three real engines: under load
+heard in a yard and not in a void; the place adds little colour that stays put while the revs move, as a honk would, and the exhaust a few dB of its own. How much of the sound repeats was set by recordings of three real engines: under load
 the part that comes back every cycle is about 10 dB above the rest below 150 Hz, level with it around 1 kHz and 7 dB
 below it at 1.5 to 4 kHz, and neighbouring cycles are 0.8 alike (an exact copy is 1).
 

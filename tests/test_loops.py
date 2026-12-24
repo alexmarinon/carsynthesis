@@ -339,3 +339,33 @@ def test_a_level_step_is_found_where_the_ends_meet_even_after_a_turn():
     for turned in (0.0, 0.3, 0.6, 0.9):
         assert quality.wrap_step_db(np.roll(ramp, int(turned * per)), SR, n)[0] < -4.0
     assert abs(quality.wrap_step_db(np.random.default_rng(1).standard_normal(n * per), SR, n)[0]) < 1.0
+
+
+def test_a_long_held_clip_gives_the_stretch_that_swells_least_to_the_ear():
+    r = se.render_steady("i4", 3000.0, 0.5, "exhaust", dur=16.0)
+    t = np.arange(len(r.audio)) / SR
+    high = signal.sosfiltfilt(signal.butter(4, 125.0, "high", fs=SR, output="sos"), r.audio.astype(float))
+    swell = np.where(t < 11.0, 10 ** (3.0 * np.sin(2 * np.pi * t / 3.0) / 20), 1.0)
+    clip = dict(clip_of(r, "hold", "h"), y=r.audio + high * (swell - 1))
+    res = loops.build_loop([clip], 3000.0, "on", HINTS, CFG)
+    y = signal.sosfilt(signal.butter(4, 125.0, "high", fs=SR, output="sos"), np.tile(res["audio"], 2))[len(res["audio"]):]
+    level = 10 * np.log10(np.convolve(y ** 2, np.hanning(SR // 2), "valid"))
+    assert np.ptp(level) < 1.5
+
+
+def test_a_loop_that_is_mostly_hum_keeps_the_level_of_its_source(hold):
+    t = np.arange(len(hold["y"])) / SR
+    hum = np.sin(2 * np.pi * 50.0 * t) * (1 + 0.3 * np.sin(2 * np.pi * 0.4 * t))
+    y = 0.1 * hold["y"] / np.std(hold["y"]) + 0.5 * hum
+    res = loops.build_loop([dict(hold, y=y)], 3000.0, "on", HINTS, CFG)
+    assert abs(20 * np.log10(np.std(res["audio"]) / np.std(y))) < 1.0
+
+
+def test_a_clip_followed_once_gives_the_loops_it_gives_afresh(blips):
+    kept = dict(blips)
+    for target, load in ((3000.0, "on"), (3000.0, "off"), (2500.0, "off")):
+        a, b = (loops.build_loop([c], target, load, HINTS, CFG) for c in (kept, dict(blips)))
+        assert np.array_equal(a["audio"], b["audio"])
+    other = {k: v for k, v in blips.items() if k != "followed"}
+    a, b = (loops.build_loop([dict(c, y=blips["y"][::-1].copy())], 2500.0, "off", HINTS, CFG) for c in (kept, other))
+    assert np.array_equal(a["audio"], b["audio"])                                         # a copy with other audio is followed anew

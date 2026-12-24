@@ -22,6 +22,7 @@ clips:
     position: exhaust
     kind: rev
     trim: [6.9, 14.6]
+    pops: [8.07, 11.485, 11.69]
     anchors: [[6.9, 720], [7, 765], [7.1, 850], [7.2, 990], [7.3, 1160], [7.4, 1305], [7.5, 1420], [7.6, 1530],
               [7.7, 1570], [7.8, 1565], [7.9, 1485], [8, 1420], [8.1, 1330], [8.2, 1230], [8.3, 1080], [8.4, 980],
               [8.5, 955], [8.6, 945], [8.7, 935], [8.8, 925], [8.9, 920], [9, 925], [9.1, 905], [9.2, 875],
@@ -62,6 +63,7 @@ clips:
     position: exhaust
     kind: rev
     trim: [22.35, 29.7]
+    pops: [27.57]
     anchors: [[22.4, 1815], [22.5, 2265], [22.6, 2765], [22.7, 3260], [22.8, 3645], [22.9, 3830], [23, 3840], [23.1, 3710],
               [23.2, 3585], [23.3, 3525], [23.4, 3465], [23.5, 3365], [23.6, 3310], [23.7, 3455], [23.8, 3650], [23.9, 3565],
               [24, 3460], [24.1, 3370], [24.2, 3430], [24.3, 3640], [24.4, 3810], [24.5, 3705], [24.6, 3565], [24.7, 3505],
@@ -138,6 +140,17 @@ clips:
     guide: true
     checked: true
     notes: "2003 Impreza, start up, idle, launch limiter, by t33kno, https://freesound.org/s/369797/ (CC0; the 128 kbit/s preview). The fall from the limiter to idle. Guide: the firing line, read by hand and refined; with it the harmonics lie level at orders 1.5, 2, 2.5, 3.5 and 4.5 over the whole clip."
+  - file: raw/wrx_exhaust.mp3
+    position: exhaust
+    kind: shut_off
+    trim: [29.7, 30.75]
+    notes: "2003 Impreza WRX, 3-inch turbo-back exhaust, by ulose2piranha, https://freesound.org/s/273334/ (CC0; the 128 kbit/s preview). The key is turned at 29.87 s; the last strokes come at 30.49 s."
+  - file: raw/impreza_start.mp3
+    position: exhaust
+    kind: pops
+    trim: [22.3, 24.9]
+    pops: [22.403, 23.332, 23.473, 23.566, 23.707, 24.066, 24.241, 24.717]
+    notes: "2003 Impreza, start up, idle, launch limiter, by t33kno, https://freesound.org/s/369797/ (CC0; the 128 kbit/s preview). Bangs on the launch limiter; the loudest, at 23.85 s, is clipped and left out."
   - file: raw/sti_idle.mp3
     position: exhaust
     kind: idle

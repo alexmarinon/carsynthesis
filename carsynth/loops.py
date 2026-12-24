@@ -74,8 +74,13 @@ class _Track:
             self.phase = np.concatenate([[0.0], np.cumsum(rpm_g[1:] + rpm_g[:-1]) * (GRID_S / (120.0 * cycle_revs))])
             self.dev = np.log(rpm_g / target_rpm)
             self.matches = self.valid & _direction_mask(self.dev, load, clip.get("kind"))
-            for _ in range(FOLLOW_PASSES):
-                self._follow_signal(int(round(60.0 * cycle_revs / target_rpm * self.sr)))
+            source, kept = (clip["y"], clip["times"], clip["rpm"]), clip.get("followed")   # on and off at one RPM share it
+            if kept and kept[0] == (target_rpm, cycle_revs, self.sr) and all(a is b for a, b in zip(kept[2], source)):
+                self.phase, self.dev, self._energy = kept[1]
+            else:
+                for _ in range(FOLLOW_PASSES):
+                    self._follow_signal(int(round(60.0 * cycle_revs / target_rpm * self.sr)))
+                clip["followed"] = ((target_rpm, cycle_revs, self.sr), (self.phase, self.dev, self._energy), source)
             if clip.get("kind") not in STEADY_KINDS:
                 self.matches = self.valid & _direction_mask(self.dev, load, clip.get("kind"))
 
@@ -286,6 +291,13 @@ def _steadiest(win: _Window, cycles: int):
     body, m = np.array([20 * np.log10(win.track.rms(p, p + 1, BODY_HZ) + 1e-12) for p in edges[:-1]]), max(1, min(4, cycles // 2))
     cost = [np.std(level[k:k + cycles]) * (1.0 + np.mean(dev[k:k + cycles]) / STEADY_TOLERANCE)
             + 0.5 * abs(np.mean(body[k:k + m]) - np.mean(body[k + cycles - m:k + cycles])) for k in range(n - cycles + 1)]
+    ear = np.array([win.track.rms(p, p + 1, BODY_HZ) ** 2 for p in edges[:-1]])
+    span = max(1, int(round(0.6 * n / float(win.track.time_at(edges[-1]) - win.track.time_at(edges[0])))))
+    w = np.hanning(span + 2)[1:-1]
+    def swell(x):
+        kernel = np.zeros(len(x)); kernel[:min(span, len(x))] = w[:len(x)]
+        return np.ptp(10 * np.log10(np.maximum(np.fft.irfft(np.fft.rfft(x) * np.fft.rfft(kernel), len(x)), 1e-20)))
+    cost = [c + 0.5 * swell(ear[k:k + cycles]) for k, c in enumerate(cost)]
     k = int(np.argmin(cost))
     a, b = edges[k], edges[k + cycles]
     return float(cost[k]), _Window(win.track, a, b, win.lo, win.hi, 0.5 * (a + b))
@@ -304,19 +316,19 @@ def _steady_runs(tracks: list[_Track], guard: float, n_min: int, n_max: int, cyc
 def _set_gains(windows: list[_Window]) -> None:
     """Bring every window to the length-weighted mean level of all of them."""
     for w in windows:
-        w.gain = w.track.rms(w.a, w.b)
+        w.gain = w.track.rms(w.a, w.b, BODY_HZ)
     level = np.sqrt(sum(w.length * w.gain ** 2 for w in windows) / sum(w.length for w in windows))
     limit = 10 ** (MAX_GAIN_DB / 20)
     for w in windows:
         w.gain = float(np.clip(level / (w.gain + 1e-12), 1 / limit, limit))
 
 
-def _source_level(tracks: list[_Track], guard: float, reach: float = REACH) -> float:
+def _source_level(tracks: list[_Track], guard: float, reach: float = REACH, above: float = 0.0) -> float:
     """Duration-weighted RMS of all material within reach of the target that matches the load."""
     energy = duration = 0.0
     for w in _windows(tracks, reach, guard):
         seconds = float(w.track.time_at(w.b) - w.track.time_at(w.a))
-        energy += seconds * w.track.rms(w.a, w.b) ** 2
+        energy += seconds * w.track.rms(w.a, w.b, above) ** 2
         duration += seconds
     return float(np.sqrt(energy / duration)) if duration else 0.0
 
@@ -324,7 +336,7 @@ def _source_level(tracks: list[_Track], guard: float, reach: float = REACH) -> f
 def _level_gain(win: _Window, phase: float, level: float) -> float:
     """Gain that brings the few cycles of a window around a clip phase to the source level."""
     start = float(np.clip(phase - 0.5 * LEVEL_CYCLES, win.a, max(win.a, win.b - LEVEL_CYCLES)))
-    return level / (win.track.rms(start, min(start + LEVEL_CYCLES, win.b)) + 1e-12)
+    return level / (win.track.rms(start, min(start + LEVEL_CYCLES, win.b), BODY_HZ) + 1e-12)
 
 
 def _align(windows: list[_Window], per_cycle: int) -> np.ndarray:
@@ -629,6 +641,7 @@ def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg
     tracks = [_Track(c, target_rpm, load, cycle_revs) for c in clips if int(c["sr"]) == sr]
     guard = 2.0 * CROSSFADE_S * sr / per_cycle
     level = _source_level(tracks, guard, cfg.get("reach", REACH))
+    body = _source_level(tracks, guard, cfg.get("reach", REACH), BODY_HZ)
     if n_max < n_min or level <= 0.0:
         return None
 
@@ -643,11 +656,11 @@ def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg
         template = _align(windows, cycle)
         chain, meta = None, {"planner": "texture"}
         if cfg.get("variety_s"):
-            chain = _chain_texture(windows, template, level, n_min, n_max, sr, cfg["variety_s"])
+            chain = _chain_texture(windows, template, body, n_min, n_max, sr, cfg["variety_s"])
         if not chain:
-            chain, slots = _chain_grains(windows, template, level, n_min, n_max, sr)
+            chain, slots = _chain_grains(windows, template, body, n_min, n_max, sr)
             meta = {"planner": "grains", "slots": slots}
-        sensitivity = _sensitivity(windows, cycle, level)
+        sensitivity = _sensitivity(windows, cycle, body)
     if not chain:
         return None
     n_cycles = int(round(sum(s.length for s in chain)))

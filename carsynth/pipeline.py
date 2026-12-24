@@ -5,6 +5,7 @@ import datetime as dt
 import hashlib
 import json
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,7 @@ from . import __version__, audio_io, export, oneshots, quality, report
 from . import loops as loop_builder
 from . import position as position_eq
 from . import rpm as rpm_tracker
-from .manifest import Clip, Manifest, fast_idle_word
+from .manifest import EFFECTS, Clip, Manifest, fast_idle_word
 
 SR = audio_io.SR
 REACH = 0.06
@@ -31,6 +32,8 @@ MIN_COVERAGE_S = 0.12
 PHASE_HARMONICS = 48
 PHASE_GRID = 4096
 PHASE_REACH = np.pi / 4       # neighbouring loops may differ by this much in the phase of an engine order
+IDLE_BAND = 0.15              # a recording idles while its RPM is this near the idle loop's
+START_JUMP = 0.22             # ln(rpm) between the end of a start and the idle loop it leads to, above which the join is heard
 HEADROOM_DB = 6.0             # by at most this the loops are turned down so that the engine start fits above its idle
 STEP_HARMONICS = 16           # harmonics of the engine cycle (order 8 of a four-stroke) that blended voices bring into phase
 JUMP_LOG = 0.25
@@ -42,6 +45,7 @@ PAST_END_S = 0.25             # an exact anchor this far after the end of a clip
 SPAN_GAP_S = 0.2              # low-confidence spans closer than this are listed as one
 HINT_PINS = 1.4               # an rpm_hint whose max is under this many times its min (with HINT_SLACK either side,
                               # under 1.5) cannot hold two readings of a clip, so it states one
+VOLUME_SHARE = 0.45           # of the loudness range of the real engine that Loop.volume keeps: a car is 40 dB louder at the redline than at idle
 LOAD_WORD = {"on": "on throttle", "off": "off throttle", "any": "idle"}
 
 
@@ -92,6 +96,7 @@ class Loop:
     distinct_cycles: int | None = None
     files: tuple = ()
     natural_db: float = 0.0         # level as recorded, against the loudest loop of the position
+    volume: float = 1.0             # to play it at, 0 to 1
 
 
 @dataclass
@@ -102,6 +107,10 @@ class OneShot:
     source: str
     file: str = ""
     vs_idle_db: float | None = None     # settled end against the idle loop; below 0 where its peak kept it from matching
+    volume: float | None = None         # to play it at, so that the idle loop goes on at the same level
+    kind: str = "start"                 # or stop, pop
+    idle_rpm: float | None = None       # of the idle loop it leads to or takes over from
+    end_rpm: float | None = None        # of the engine where that loop comes in
 
 
 def log(msg: str) -> None:
@@ -152,6 +161,11 @@ def track_clip(man: Manifest, clip: Clip, use_cache: bool = True) -> Tracked:
     if invalid:
         y = np.nan_to_num(y, nan=0.0, posinf=0.0, neginf=0.0)
     hints = clip_hints(man, clip)
+    if clip.kind in EFFECTS:
+        n = 1 + int(len(y) / SR / rpm_tracker.HOP_S)
+        tr = Tracked(clip, y, np.arange(n) * rpm_tracker.HOP_S, np.full(n, np.nan), np.zeros(n), probed)
+        tr.warnings, _ = clip_warnings(man, tr)
+        return tr
     work = man.root / "work"
     cache = work / f"{clip.id}.{_cache_key(man, clip, hints)}.npz"
     if clip.exact:
@@ -211,6 +225,8 @@ def clip_warnings(man: Manifest, tr: Tracked) -> tuple:
         w.append("The recording is clipped; loud passages will sound harsh in the loops.")
     if tr.info.get("bit_rate") and tr.info["codec"] == "mp3" and tr.info["bit_rate"] < 96000:
         w.append(f"Low mp3 bitrate ({tr.info['bit_rate'] // 1000} kbps); high frequencies are already degraded.")
+    if tr.clip.kind in EFFECTS:
+        return w, []
     ok = np.isfinite(tr.rpm)
     if tr.clip.guide:
         taken = 100.0 * float((ok & ~tr.followed).sum()) / max(1, int(ok.sum()))
@@ -434,8 +450,9 @@ def match_recordings(man: Manifest, pos: str, tracked: list) -> tuple:
     pulling up, falling), by a loop built from each alone; idles that nothing else links are compared halfway between
     them when both can be pitched there."""
     mine = [t for t in tracked if t.clip.position == pos]
+    runs = [t for t in mine if t.clip.kind not in EFFECTS]
     setups = {}
-    for t in mine:
+    for t in runs:
         setups.setdefault(t.clip.recorded_as, []).append(t)
     if len(setups) < 2:
         return mine, []
@@ -443,7 +460,7 @@ def match_recordings(man: Manifest, pos: str, tracked: list) -> tuple:
     hints = man.engine.hints()
     hints.update({"position": pos, "cycle_revs": man.engine.cycle_revs})
     cfg = {"min_s": man.output.min_s, "max_s": man.output.max_s}
-    doing = {id(t): _motion(t) for t in mine}
+    doing = {id(t): _motion(t) for t in runs}
 
     def loop(name, target, motion):
         clips = [{"y": t.y, "sr": SR, "times": t.times, "rpm": np.where(doing[id(t)][motion], t.rpm, np.nan),
@@ -466,7 +483,7 @@ def match_recordings(man: Manifest, pos: str, tracked: list) -> tuple:
             linked.add((a, b))
             where.setdefault((a, b), []).append(f"{target:,.0f} {MOTION_WORD[motion]}")
 
-    heard = [builder_rpm(t) for t in mine if np.isfinite(builder_rpm(t)).any()]
+    heard = [builder_rpm(t) for t in runs if np.isfinite(builder_rpm(t)).any()]
     lows, tops = ([float(np.nanpercentile(r, q)) for r in heard] for q in (0.5, 99.5))
     grid = np.geomspace(min(lows), max(tops), 2 + int(np.log(max(tops) / min(lows)) / REACH)) if heard else []
     cover = {(n, m): np.array([seconds(n, r, m) for r in grid]) for n in setups for m in ("steady", "on", "off")}
@@ -563,20 +580,21 @@ def layer_level(level: float | tuple, rpm: float) -> float:
 
 def layer_gains_db(both: list, lone: list) -> list:
     """Gains for the loops only the layer has, so that they go on at the level of the main voice. `both` holds (layer's loop,
-    main voice's loop) of the same RPM and throttle: along each throttle state the gain runs in straight lines over ln(rpm)."""
+    main voice's loop) of the same RPM and throttle: along each throttle state the gain runs in straight lines over ln(rpm). An idle
+    lies on the line of the throttle being open."""
     db = lambda p: 10 * np.log10(np.mean(p[1].audio ** 2) / max(np.mean(p[0].audio ** 2), 1e-18))
     out = []
     for lp in lone:
         load = next(ld for ld in (lp.load, "on", "off", "any") if any(p[0].load == ld for p in both))
-        at, gain = zip(*sorted((np.log(p[0].rpm), db(p)) for p in both if p[0].load == load))
+        at, gain = zip(*sorted((np.log(p[0].rpm), db(p)) for p in both if p[0].load in ((load, "on") if lp.load == "any" else (load,))))
         out.append(float(np.interp(np.log(lp.rpm), at, gain)))
     return out
 
 
 def build_layers(man: Manifest, pos: str, tracked: list, idle: float, targets: list) -> tuple:
     """(loops of a position with its layers blended, notes). Where only one voice has a loop, that one stands alone. A
-    layer idles where the main voice does, when its idle can be pitched there. A layer with a loop for each of the main voice's
-    and more also gives them their level: only it knows how load and revs change it over the whole range."""
+    layer idles where the main voice does, when its idle can be pitched there. A layer that goes on above the main voice and has a loop
+    for most of its own also gives them their level: only it knows how load and revs change it over the whole range."""
     mine = [t for t in tracked if t.clip.position == pos]
     main, notes = build_position(man, pos, [t for t in mine if not t.clip.layer], idle, targets)
     for layer in sorted({t.clip.layer for t in mine if t.clip.layer}):
@@ -590,7 +608,18 @@ def build_layers(man: Manifest, pos: str, tracked: list, idle: float, targets: l
         notes += [n for n in more if n not in notes]
         both = [(lp, main[have[lp.load, lp.rpm]]) for lp in under if (lp.load, lp.rpm) in have]
         lone = [lp for lp in under if (lp.load, lp.rpm) not in have]
-        if both and lone and len(both) == len(main):      # the layer covers it all and more: one voice sets the level over the revs
+        above = any(lp.rpm > max(over.rpm for over in main) for lp in lone) if main else False
+        if both and lone and (len(both) == len(main) or above and 2 * len(both) >= len(main)):      # one voice sets the level over the revs
+            paired = {(lp.load, lp.rpm) for lp, _ in both}
+            rest = [over for over in main if (over.load, over.rpm) not in paired]
+            log(f"  {pos}: layer '{layer}' sets the level of every loop"
+                + (f"; between its own for {', '.join(f'{lp.load} {lp.rpm:.0f}' for lp in rest)}" if rest else ""))
+            if any(lp.load == "any" for lp in rest) and not any(lp.load == "any" for lp in under):
+                notes.append(f"{pos.replace('_', ' ')}: layer '{layer}' sets the level over the revs but has no idle, so how much quieter the "
+                             "idle is than the revs is a guess (as in the recordings of the first voice). Give the layer an idle.")
+                log(f"  WARNING {notes[-1]}")
+            for over, gain in zip(rest, layer_gains_db([(over, lp) for lp, over in both], rest)):
+                over.audio = over.audio * 10 ** (gain / 20.0)
             for lp, over in both:
                 over.audio = over.audio * float(np.sqrt(np.mean(lp.audio ** 2) / max(np.mean(over.audio ** 2), 1e-18)))
         elif both:
@@ -621,6 +650,7 @@ def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets:
     jobs = [(r, "any") for r in idles]
     jobs += [(r, ld) for r in _clear_of(targets, idles) for ld in man.output.loads]
     out, notes = [], []
+    clips = [{"y": t.y, "sr": SR, "times": t.times, "rpm": builder_rpm(t), "kind": t.clip.kind, "id": t.clip.id} for t in mine]
     for r in (r for r in targets if r not in _clear_of(targets, idles)):
         near = min(idles, key=lambda own: abs(r / own - 1.0))
         text = f"{name}: {r:,.0f} rpm not built; within {100 * REACH:.0f} % of its idle loop at {near:,.0f} rpm."
@@ -632,8 +662,6 @@ def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets:
         cover = coverage_seconds(mine, target, load, reach)
         if cover < MIN_COVERAGE_S:
             continue
-        clips = [{"y": t.y, "sr": SR, "times": t.times, "rpm": builder_rpm(t), "kind": t.clip.kind, "id": t.clip.id}
-                 for t in mine]
         n = (cycles or {}).get((load, float(target)))
         exact = n and {"min_s": (n - 0.25) * 60.0 * man.engine.cycle_revs / target, "max_s": (n + 0.25) * 60.0 * man.engine.cycle_revs / target}
         res = loop_builder.build_loop(clips, target, load, hints, {**cfg, **(exact or {}), "reach": reach})
@@ -661,8 +689,8 @@ def build_position(man: Manifest, pos: str, tracked: list, idle: float, targets:
     return out, notes
 
 
-def derive_positions(man: Manifest, loops: list) -> tuple:
-    """(derived loops, notes on what could not be derived)."""
+def derive_positions(man: Manifest, loops: list, moves: dict | None = None) -> tuple:
+    """(derived loops, notes on what could not be derived). `moves` is filled with {position: (source, how a sound is moved)}."""
     made, notes = [], []
     for d in man.derive:
         have = {(lp.load, lp.rpm): lp for lp in loops if lp.position == d.position}
@@ -694,11 +722,13 @@ def derive_positions(man: Manifest, loops: list) -> tuple:
             notes.append(f"derive {d.position}: nothing derived ({err}).")
             log(f"  WARNING {notes[-1]}")
             continue
+        move = position_eq.yard if d.method == "yard" else partial(position_eq.apply_curve, sr=SR, freqs=freqs, gain_db=gain)
+        if moves is not None:
+            moves[d.position] = (d.source, move)
         for k, lp in src.items():
             if k in have or (lp.load == "any" and own_idle is not None):
                 continue
-            audio = position_eq.yard(lp.audio) if d.method == "yard" else position_eq.apply_curve(lp.audio, SR, freqs, gain)
-            made.append(Loop(d.position, lp.load, lp.rpm, audio, lp.n_cycles, lp.source_seconds, lp.max_shift,
+            made.append(Loop(d.position, lp.load, lp.rpm, move(lp.audio), lp.n_cycles, lp.source_seconds, lp.max_shift,
                              lp.sources, lp.mean_conf, derived=True, used_seconds=lp.used_seconds,
                              unchecked=list(lp.unchecked), other_direction=lp.other_direction,
                              distinct_cycles=lp.distinct_cycles, files=lp.files))
@@ -823,32 +853,104 @@ def align_phases(loops: list) -> None:
                 last["on"] = last["off"] = last["any"]
 
 
-def extract_oneshots(man: Manifest, tracked: list, loops: list, sounding: list = ()) -> list:
-    """Engine-start samples that end at the level of the idle loop of their position, when there is one. An engine that
-    catches is far louder than its idle, so the loops are turned down (all alike) as far as its peaks need, up to
-    HEADROOM_DB; what is over after that lowers the start itself. `sounding` holds the clips with the tone the loops were
-    built from, when it differs from the recordings'."""
-    sound = {t.clip.id: t.y for t in sounding}
-    out = []
-    limit = 10 ** (man.output.peak_dbfs / 20.0)
+def _nearest_idle(loops: list, pos: str, rpm: float) -> Loop | None:
+    return min((lp for lp in loops if lp.position == pos and lp.load == "any"), key=lambda lp: abs(np.log(lp.rpm / rpm)), default=None)
+
+
+def _elsewhere(shot: OneShot, loops: list, pos: str, move) -> OneShot | None:
+    """A sample heard from a derived position, as much louder than the idle loop there as it is than the one of its own position."""
+    here, there = (_nearest_idle(loops, p, shot.idle_rpm) for p in (shot.position, pos)) if shot.idle_rpm else (None, None)
+    if here is None or there is None:
+        return None
+    lead, tail = SR // 4, 0 if shot.kind == "start" else SR // 10                         # the yard rings on; a start ends in the idle loop
+    n = len(shot.audio) + tail
+    audio = move(np.concatenate([np.zeros(lead), shot.audio, np.zeros(SR)]))[lead:lead + n]      # the moves are made for loops: silence keeps the ends apart
+    fade = max(tail, SR // 100)
+    audio[-fade:] *= np.cos(np.linspace(0, np.pi / 2, fade)) ** 2
+    audio *= np.sqrt(np.mean(there.audio ** 2) / max(np.mean(move(here.audio) ** 2), 1e-18))
+    return replace(shot, position=pos, audio=audio, vs_idle_db=0.0, idle_rpm=there.rpm)
+
+
+def _idle_power(tracked: list, clip: Clip, rpm: float) -> float | None:
+    """Mean power of a recording while its engine runs near an idle RPM: what its shut-off and pops are measured against."""
+    heard = [np.zeros(0)]
     for t in tracked:
-        if t.clip.kind != "cold_start":
-            continue
-        idle = next((lp for lp in loops if lp.position == t.clip.position and lp.load == "any" and not lp.derived), None)
-        cut = oneshots.extract_start(t.y, SR, t.times, t.rpm, sound.get(t.clip.id), idle.rpm if idle else None)
-        if cut is None:
-            log(f"  {t.clip.label}: no engine start found")
-            continue
-        audio = cut["audio"]
-        gain, vs_idle = limit / max(float(np.abs(audio).max()), 1e-9), None
-        if idle is not None:
-            idle_db = 10 * np.log10(np.mean(idle.audio ** 2) + 1e-18)
-            gain, vs_idle = 10 ** ((idle_db - cut["settled_rms_db"]) / 20.0), 0.0
-        n = sum(1 for o in out if o.position == t.clip.position)
-        out.append(OneShot(t.clip.position, "start" if n == 0 else f"start{n + 1}", audio * gain, t.clip.label, vs_idle_db=vs_idle))
-        log(f"  {t.clip.position:11s} start    {len(audio) / SR:.2f} s  from {t.clip.label}")
+        if t.clip.recorded_as == clip.recorded_as and t.clip.position == clip.position and t.clip.kind not in ("cold_start", *EFFECTS):
+            near = np.abs(np.nan_to_num(builder_rpm(t)) / rpm - 1.0) < IDLE_BAND
+            heard.append(t.y[near[np.minimum((np.arange(len(t.y)) / SR / t.hop).astype(int), len(near) - 1)]])
+    y = np.concatenate(heard)
+    return float(np.mean(y ** 2)) if len(y) > SR // 2 else None
+
+
+def extract_oneshots(man: Manifest, tracked: list, loops: list, sounding: list = (), moves: dict | None = None, notes: list | None = None) -> list:
+    """Engine starts that end at the level of the idle loop they lead to, shut-offs that begin at it, and single pops at the
+    level they have against the idle of their recording. An engine that catches is far louder than its idle, so the loops are
+    turned down (all alike) as far as its peaks need, up to HEADROOM_DB; what is over after that lowers the sample itself.
+    `sounding` holds the clips with the tone the loops were built from, when it differs from the recordings', `moves` how the
+    derived positions without a sample of their own get one."""
+    sound = {t.clip.id: t.y for t in sounding or tracked}
+    out, notes = [], [] if notes is None else notes
+    limit = 10 ** (man.output.peak_dbfs / 20.0)
+    power = lambda y: float(np.mean(y ** 2)) + 1e-18
+    own = [lp for lp in loops if not lp.derived]
+    aside = set()                                                 # starts that lead to no loop leave the loops alone
+
+    def add(t, kind, audio, gain, **more):
+        n = 1 + sum(o.position == t.clip.position and o.kind == kind for o in out)
+        out.append(OneShot(t.clip.position, kind if n == 1 and kind != "pop" else f"{kind}{n}", audio * gain, t.clip.label, kind=kind, **more))
+
+    for t in tracked:
+        pos, y = t.clip.position, sound.get(t.clip.id, t.y)
+        idle = _nearest_idle(own, pos, man.engine.idle_rpm)
+        if t.clip.kind == "cold_start":
+            cut = oneshots.extract_start(t.y, SR, t.times, t.rpm, y)
+            if cut is None:
+                log(f"  {t.clip.label}: no engine start found")
+                continue
+            if idle is not None:                                  # first where the engine settles, then the loop for it
+                idle = _nearest_idle(own, pos, cut["end_rpm"] or idle.rpm)
+                cut = oneshots.extract_start(t.y, SR, t.times, t.rpm, y, idle.rpm) or cut
+            audio, ends = cut["audio"], cut["end_rpm"]
+            if idle is None:
+                add(t, "start", audio, limit / max(float(np.abs(audio).max()), 1e-9), end_rpm=ends)
+            else:
+                add(t, "start", audio, np.sqrt(power(idle.audio)) / 10 ** (cut["settled_rms_db"] / 20.0), vs_idle_db=0.0, idle_rpm=idle.rpm, end_rpm=ends)
+                if not ends or abs(np.log(ends / idle.rpm)) > START_JUMP:
+                    aside.add(id(out[-1]))
+                    notes.append(f"{pos.replace('_', ' ')}: the engine start {_short(t.clip)} ends " + (f"at {ends:,.0f} rpm" if ends else "where the engine is not tracked")
+                                 + f", the nearest idle loop runs at {idle.rpm:,.0f}: the pitch will jump there. Record the idle the start settles at, or trim the start to end later.")
+                    log(f"  WARNING {notes[-1]}")
+            log(f"  {pos:11s} start    {len(audio) / SR:.2f} s  from {t.clip.label}")
+        ref = _idle_power(sounding or tracked, t.clip, idle.rpm) if idle is not None and (t.clip.kind == "shut_off" or t.clip.pops) else None
+        if t.clip.kind == "shut_off" and len(y) > SR // 4:
+            audio = oneshots.extract_stop(y, SR)
+            if idle is None:
+                add(t, "stop", audio, limit / max(float(np.abs(audio).max()), 1e-9))
+            else:
+                add(t, "stop", audio, np.sqrt(power(idle.audio) / (ref or power(y[:int(0.15 * SR)]))), vs_idle_db=0.0, idle_rpm=idle.rpm)
+            log(f"  {pos:11s} stop     {len(audio) / SR:.2f} s  from {t.clip.label}")
+        if t.clip.pops:
+            cuts = oneshots.extract_pops(y, SR, [at - t.clip.start for at in t.clip.pops])
+            peak = max(float(np.abs(c).max()) for c in cuts)
+            for c in cuts:
+                add(t, "pop", c, np.sqrt(power(idle.audio) / ref) if ref else limit / max(peak, 1e-9),
+                    vs_idle_db=0.0 if ref else None, idle_rpm=idle.rpm if ref else None)
+            if not ref:
+                notes.append(f"{pos.replace('_', ' ')}: the pops of {_short(t.clip)} have no level of their own, because their recording holds no idle; set it by ear.")
+                log(f"  WARNING {notes[-1]}")
+            log(f"  {pos:11s} pops     {len(cuts)}  from {t.clip.label}")
+    for pos, (source, move) in (moves or {}).items():
+        for kind in ("start", "stop", "pop"):
+            if not any(o.position == pos and o.kind == kind for o in out):
+                for o in [o for o in out if o.position == source and o.kind == kind]:
+                    got = _elsewhere(o, loops, pos, move)
+                    if got:
+                        out.append(got)
+                        aside |= {id(got)} if id(o) in aside else set()
+    out.sort(key=lambda o: ("start", "stop", "pop").index(o.kind))
+    top = lambda o: limit / max(float(np.abs(o.audio).max()), 1e-9)
     tied = [o for o in out if o.vs_idle_db is not None]
-    room = min([1.0] + [limit / max(float(np.abs(o.audio).max()), 1e-9) for o in tied])
+    room = min([1.0] + [top(o) for o in tied if o.kind != "pop" and id(o) not in aside])
     down = max(room, 10 ** (-HEADROOM_DB / 20.0))
     if down < 1.0:
         log(f"  loops turned down by {-20 * np.log10(down):.1f} dB to leave room for the engine start")
@@ -856,9 +958,36 @@ def extract_oneshots(man: Manifest, tracked: list, loops: list, sounding: list =
             lp.audio = lp.audio * down
             lp.gain_db += float(20 * np.log10(down))
     for o in tied:
-        own = min(1.0, limit / max(float(np.abs(o.audio).max()) * down, 1e-9))
-        o.audio, o.vs_idle_db = o.audio * down * own, float(20 * np.log10(own))
+        fits = min(1.0, top(o) / down)
+        o.audio, o.vs_idle_db = o.audio * down * fits, float(20 * np.log10(fits))
     return out
+
+
+def set_volumes(loops: list, shots: list) -> None:
+    """The volume to play each loop at: as loud over the revs as the car, by ear and not by power, with VOLUME_SHARE of its range."""
+    for pos in {lp.position for lp in loops}:
+        mine = [lp for lp in loops if lp.position == pos]
+        now = np.array([quality.loudness_db(lp.audio, SR) for lp in mine])
+        power = np.array([10 * np.log10(np.mean(lp.audio ** 2) + 1e-18) for lp in mine])
+        real = now - power + np.array([lp.natural_db for lp in mine])
+        gain = VOLUME_SHARE * (real - real.max()) - now
+        for lp, g in zip(mine, gain - gain.max()):
+            lp.volume = float(10 ** (g / 20.0))
+    for o in shots:
+        idle = _nearest_idle(loops, o.position, o.idle_rpm) if o.idle_rpm and o.kind != "pop" else None
+        if idle is not None:
+            o.volume = min(1.0, idle.volume * 10 ** (-o.vs_idle_db / 20.0))
+
+
+def _shot_entry(o: OneShot) -> dict:
+    out = {"file": "oneshots/" + o.file, "position": o.position, "name": o.name, "seconds": len(o.audio) / SR, "source": o.source,
+           "level_vs_idle_db": None if o.vs_idle_db is None else round(o.vs_idle_db, 2) + 0.0}
+    if o.kind == "pop":
+        return {**out, "volume_of": "off"}                        # played at the volume of the off loop then sounding
+    out.update(volume=None if o.volume is None else round(o.volume, 3), idle_loop_rpm=o.idle_rpm)
+    if o.kind == "stop":
+        return {**out, "idle_out_s": oneshots.STOP_FADES_S[0]}
+    return {**out, "end_rpm": o.end_rpm and round(o.end_rpm), "idle_from_s": round(max(len(o.audio) / SR - oneshots.FADE_S, 0.0), 3), "idle_in_s": oneshots.JOIN_S}
 
 
 def write_oneshots(man: Manifest, shots: list, out_dir: Path) -> None:
@@ -868,6 +997,10 @@ def write_oneshots(man: Manifest, shots: list, out_dir: Path) -> None:
         if man.output.sample_rate != SR:
             from scipy import signal
             audio = signal.resample_poly(audio, man.output.sample_rate, SR)
+            over = max(1.0, float(np.abs(audio).max()) / 10 ** (man.output.peak_dbfs / 20.0))
+            audio = audio / over
+            o.vs_idle_db = None if o.vs_idle_db is None else o.vs_idle_db - float(20 * np.log10(over))
+            o.volume = None if o.volume is None else min(1.0, o.volume * over)
         audio_io.write_audio(out_dir / "oneshots" / o.file, audio, man.output.sample_rate, man.output.bit_depth, man.output.format)
 
 
@@ -903,7 +1036,7 @@ def write_loops(man: Manifest, loops: list, out_dir: Path) -> dict:
         "sample_rate": man.output.sample_rate,
         "loops": [{"file": "loops/" + lp.file, "position": lp.position, "load": lp.load, "rpm": lp.rpm,
                    "n_cycles": lp.n_cycles, "seconds": len(lp.audio) / SR, "grade": lp.grade, "reasons": lp.reasons,
-                   "gain_db": round(lp.gain_db, 2), "natural_db": round(lp.natural_db, 2), "derived": lp.derived, "sources": lp.sources,
+                   "gain_db": round(lp.gain_db, 2), "natural_db": round(lp.natural_db, 2), "volume": round(lp.volume, 3), "derived": lp.derived, "sources": lp.sources,
                    "source_seconds": lp.source_seconds, "used_seconds": lp.used_seconds, "max_shift": lp.max_shift,
                    "other_direction": lp.other_direction, "distinct_cycles": lp.distinct_cycles,
                    "metrics": {k: round(float(v), 4) for k, v in lp.metrics.items()}} for lp in loops],
@@ -953,7 +1086,7 @@ def advice(man: Manifest, tracked: list, positions: list, idle: float, targets: 
                             f"of {man.engine.redline_rpm:,.0f}.")
         used = {i for lp in loops if lp.position == pos and not lp.derived for i in lp.sources}
         for t in mine if loops else ():
-            if t.clip.id in used or t.clip.kind == "cold_start":
+            if t.clip.id in used or t.clip.kind in ("cold_start", *EFFECTS):
                 continue
             ok = np.isfinite(t.rpm) & (t.conf >= MIN_CONF)
             where = f"it runs at {np.percentile(t.rpm[ok], 5):,.0f}-{np.percentile(t.rpm[ok], 95):,.0f} rpm" if ok.sum() > 20 else "the engine was not tracked in it"
@@ -980,7 +1113,7 @@ def report_data(man: Manifest, tracked: list, loops: list, idle: float, targets:
             "rpm_max": float(np.max(t.rpm[ok])) if ok.any() else None,
             "mean_conf": float(np.mean(t.conf[ok])) if ok.any() else 0.0, "warnings": t.warnings,
         })
-    recorded = list(dict.fromkeys(t.clip.position for t in tracked))
+    recorded = list(dict.fromkeys(t.clip.position for t in tracked if t.clip.kind not in EFFECTS))
     cov_rpms = [idle] + list(targets)
     rows = []
     for pos in recorded:
@@ -998,10 +1131,10 @@ def report_data(man: Manifest, tracked: list, loops: list, idle: float, targets:
         "version": __version__, "built_at": dt.date.today().isoformat(), "sample_rate": SR, "positions": positions,
         "clips": clips, "coverage": {"rpms": cov_rpms, "rows": rows},
         "advice": advice(man, tracked, recorded, idle, targets, loops, notes),
-        "oneshots": [{"id": f"o{i}", "position": o.position, "name": o.name, "duration": len(o.audio) / SR, "source": o.source,
-                      "audio_b64": report.loop_flac_b64(o.audio, SR)} for i, o in enumerate(shots)],
+        "oneshots": [{"id": f"o{i}", "position": o.position, "name": o.name, "kind": o.kind, "duration": len(o.audio) / SR, "source": o.source,
+                      "volume": o.volume, "audio_b64": report.loop_flac_b64(o.audio, SR)} for i, o in enumerate(shots)],
         "loops": [{"id": f"l{i}", "position": lp.position, "load": lp.load, "rpm": lp.rpm, "duration": len(lp.audio) / SR,
-                   "n_cycles": lp.n_cycles, "grade": lp.grade, "reasons": lp.reasons,
+                   "n_cycles": lp.n_cycles, "volume": round(lp.volume, 3), "grade": lp.grade, "reasons": lp.reasons,
                    "metrics": {"rpm_err_pct": lp.metrics["rpm_err_pct"], "seam": lp.metrics["seam"], "hnr_db": lp.metrics["hnr_db"]},
                    "source_seconds": lp.source_seconds, "derived": lp.derived,
                    "audio_b64": report.loop_flac_b64(lp.audio, SR)} for i, lp in enumerate(loops_sorted)],
@@ -1018,7 +1151,9 @@ def analyse(man: Manifest, use_cache: bool = True) -> list:
         ok = np.isfinite(t.rpm)
         rng = f"{np.min(t.rpm[ok]):.0f}-{np.max(t.rpm[ok]):.0f} rpm" if ok.any() else "engine not found"
         share = f"tracked {100 * ok.mean():.0f} %"
-        if clip.exact:
+        if clip.kind in EFFECTS:
+            share, rng = "not tracked", "cut out as it is"
+        elif clip.exact:
             share = "RPM as given"
         elif clip.guide:
             share = f"followed {100 * t.followed.mean():.0f} %, taken from the guide {100 * (ok & ~t.followed).mean():.0f} %"
@@ -1037,7 +1172,8 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
     out_dir = Path(out_dir) if out_dir else man.root / "out"
     out_dir.mkdir(parents=True, exist_ok=True)
     tracked = analyse(man, use_cache)
-    idle, targets, notes = plan_targets(man, tracked)
+    runs = [t for t in tracked if t.clip.kind not in EFFECTS]
+    idle, targets, notes = plan_targets(man, runs)
     for n in notes:
         log(f"WARNING {n}")
     loops, shots = [], []
@@ -1046,7 +1182,7 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
         log(f"building loops: idle {idle:.0f} rpm, targets {', '.join(f'{r:.0f}' for r in targets)}")
         sounding = list(tracked)
         for pos in positions:
-            if any(t.clip.position == pos for t in tracked):
+            if any(t.clip.position == pos for t in runs):
                 if man.output.match_recordings:
                     matched, said = match_recordings(man, pos, tracked)
                     sounding = [t for t in sounding if t.clip.position != pos] + matched
@@ -1055,31 +1191,33 @@ def build(man: Manifest, out_dir: Path | None = None, use_cache: bool = True, lo
                         log(f"  WARNING {n}")
                 if man.output.eq:
                     sounding = [t for t in sounding if t.clip.position != pos] + equalised(man, [t for t in sounding if t.clip.position == pos])
-                made, missed = build_layers(man, pos, sounding, idle, targets)
+                made, missed = build_layers(man, pos, [t for t in sounding if t.clip.kind not in EFFECTS], idle, targets)
                 loops += made
                 notes += missed
             elif not any(d.position == pos for d in man.derive):
                 notes.append(f"{pos.replace('_', ' ')}: asked for in output.positions, but no recording in use has that "
                              "position and it is not derived; nothing was built for it.")
                 log(f"  WARNING {notes[-1]}")
-        made, missed = derive_positions(man, loops)
+        moves = {}
+        made, missed = derive_positions(man, loops, moves)
         loops += made
         notes += missed
         for folder in ("loops", "oneshots", "export"):
             _clear(out_dir / folder)
+        for name in ("loops.json", "report.html"):                # what lies there from now on is this build or nothing
+            (out_dir / name).unlink(missing_ok=True)
         index = {"car": {"name": man.name, "slug": man.slug}, "loops": []}
         if loops:
             align_phases(loops)
             apply_tones(man, loops)
             apply_levels(man, loops)
-        shots = extract_oneshots(man, tracked, loops, sounding)
+        shots = extract_oneshots(man, tracked, loops, sounding, moves, notes)
         if loops:
+            set_volumes(loops, shots)
             grade_loops(man, loops)
             index = write_loops(man, loops, out_dir)
         write_oneshots(man, shots, out_dir)
-        index["oneshots"] = [{"file": "oneshots/" + o.file, "position": o.position, "name": o.name,
-                              "seconds": len(o.audio) / SR, "source": o.source,
-                              "level_vs_idle_db": None if o.vs_idle_db is None else round(o.vs_idle_db, 2) + 0.0} for o in shots]
+        index["oneshots"] = [_shot_entry(o) for o in shots]
         (out_dir / "loops.json").write_text(json.dumps(index, indent=1))
         for preset in man.output.presets:
             made = export.run(preset, man, loops, out_dir, SR)
