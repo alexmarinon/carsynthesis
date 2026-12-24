@@ -234,8 +234,9 @@ function ensureCtx() {
 }
 
 const redline = D.engine.redline_rpm;
-const idleOf = (position) => { const l = D.loops.find((x) => x.position === position && x.load === "any"); return l ? l.rpm : D.engine.idle_rpm; };
-const state = { position: D.positions[0], rpm: idleOf(D.positions[0]), throttle: 0, pedal: false, manual: false, voices: [], start: null, runsAt: 0, stopping: false, due: [] };
+const idleOf = (position) => D.loops.filter((x) => x.position === position && x.load === "any").map((x) => x.rpm)
+  .sort((a, b) => Math.abs(Math.log(a / D.engine.idle_rpm)) - Math.abs(Math.log(b / D.engine.idle_rpm)))[0] || D.engine.idle_rpm;
+const state = { position: D.positions[0], rpm: idleOf(D.positions[0]), throttle: 0, pedal: false, manual: false, voices: [], start: null, runsAt: 0, cutAt: 0, stopping: false, due: [] };
 const START_FADE_S = 0.6, JOIN_S = 0.3, OUT_S = 0.12, FADE = 0.75;
 
 function layers(position) {
@@ -274,11 +275,11 @@ async function startVoices(cold = false) {
   const engine = state.engine = ctx.createGain();
   engine.connect(master);
   state.runsAt = t0;
-  if (shot) {
+  if (shot && !state.manual) {
     state.start = playShot(shotBuf, shot.volume, t0);
     state.runsAt = t0 + Math.max(0, shotBuf.duration - START_FADE_S);
     engine.gain.setValueAtTime(0, 0); engine.gain.setValueAtTime(0, state.runsAt); engine.gain.linearRampToValueAtTime(1, state.runsAt + JOIN_S);
-    state.rpm = idleOf(state.position); state.throttle = 0;
+    state.rpm = shot.idle_rpm || idleOf(state.position); state.throttle = 0;               // from there the revs settle to the warm idle
   }
   for (const [i, loop] of all.entries()) {
     const src = ctx.createBufferSource();
@@ -301,10 +302,11 @@ function skipStart() {
   state.runsAt = now;
 }
 function stopVoices() {
-  for (const v of state.voices) { try { v.src.stop(); } catch (e) {} v.gain.disconnect(); }
-  state.voices = [];
-  if (state.start) { try { state.start.src.stop(); } catch (e) {} state.start.gain.disconnect(); state.start = null; }
-  if (state.engine) { state.engine.disconnect(); state.engine = null; }
+  for (const v of [...state.voices, ...(state.start ? [state.start] : [])]) {
+    v.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.005);      // cut off in mid wave a sound ends in a click
+    try { v.src.stop(ctx.currentTime + 0.04); } catch (e) {}
+  }
+  state.voices = []; state.start = state.engine = null;
 }
 function layerWeights(layer, rpm) {
   const w = new Map();
@@ -329,13 +331,20 @@ function drift(dt) {
   hunt.now = 1 + (state.manual ? 0 : 0.012 * hunt.w * Math.min(1, Math.max(0, near)));
 }
 let lastPop = null;
-function pop() {
+function pop(layer = state.layerOff, level = 0.63) {
   const all = shotsOf("pop"), choice = all.filter((o) => o !== lastPop || all.length === 1);
   if (!choice.length) return;
   lastPop = choice[Math.floor(Math.random() * choice.length)];
   let volume = 0;
-  for (const [id, g] of layerWeights(state.layerOff, state.rpm)) volume += g * D.loops.find((l) => l.id === id).volume;
-  bufferFor(lastPop).then((buf) => { if (running) playShot(buf, 0.63 * volume, 0); });
+  for (const [id, g] of layerWeights(layer, state.rpm)) volume += g * D.loops.find((l) => l.id === id).volume;
+  bufferFor(lastPop).then((buf) => { if (running) playShot(buf, level * volume, 0); });
+}
+function limiter() {                                          // the ignition is cut for a moment, and what is left burns in the exhaust
+  const now = ctx.currentTime, gate = state.engine.gain;
+  state.cutAt = now + 0.1 + 0.05 * Math.random();
+  state.rpm = 0.985 * redline;
+  gate.setTargetAtTime(0.12, now, 0.004); gate.setTargetAtTime(1, now + 0.05, 0.006);
+  if (Math.random() < 0.7) pop(state.layerOn, 1.2);
 }
 function applyMix() {
   if (!running) return;
@@ -393,7 +402,8 @@ function tick(t) {
     const thrTarget = state.pedal ? 1 : 0;
     state.throttle += (thrTarget - state.throttle) * (1 - Math.exp(-dt / 0.06));
     if (running && state.due.length && state.rpm < state.due[0]) { state.due.shift(); pop(); }
-    if (state.stopping && state.rpm < 1.1 * idleOf(state.position)) shutOff();
+    if (running && state.pedal && state.rpm > redline && ctx.currentTime > state.cutAt) limiter();
+    if (state.stopping === true && state.rpm < 1.1 * idleOf(state.position)) shutOff();
   }
   drift(dt);
   showRpm();
@@ -407,9 +417,11 @@ function silence() {
   $("power").disabled = false; $("power").textContent = "Start engine";
 }
 async function shutOff() {
-  state.stopping = false;
-  const engine = state.engine, stop = shotsOf("stop").find((o) => o.volume !== null), now = ctx.currentTime;
-  if (stop) playShot(await bufferFor(stop), stop.volume, 0);
+  state.stopping = "now"; state.take = null;
+  const engine = state.engine, stop = shotsOf("stop").find((o) => o.volume !== null), buf = stop ? await bufferFor(stop) : null;
+  if (state.engine !== engine) return;                         // silenced meanwhile
+  const now = ctx.currentTime;
+  if (buf) playShot(buf, stop.volume, now);
   engine.gain.cancelScheduledValues(0); engine.gain.setValueAtTime(1, now); engine.gain.linearRampToValueAtTime(0, now + OUT_S);
   setTimeout(() => { if (state.engine === engine) silence(); }, 1000 * OUT_S + 50);
 }
@@ -427,7 +439,8 @@ async function power(on, atOnce = false) {
   await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));       // so that the word is on the screen while the loops are decoded
   await startVoices(!state.manual);
 }
-$("power").onclick = () => power(!running);
+const letGo = (e) => { if (e.detail) e.currentTarget.blur(); };  // a clicked button would keep the space bar to itself
+$("power").onclick = (e) => { letGo(e); power(!running); };
 function setPedal(down) {
   $("pedal").classList.toggle("down", down);
   if (state.stopping) return;
@@ -445,6 +458,8 @@ $("pedal").addEventListener("keyup", (e) => { if (e.code === "Space" || e.code =
 addEventListener("keydown", (e) => { if (e.code === "Space" && !state.manual && (e.target === document.body)) { e.preventDefault(); if (!e.repeat) setPedal(true); } });
 addEventListener("keyup", (e) => { if (e.code === "Space" && e.target === document.body) setPedal(false); });
 function setMode(manual) {
+  if (manual && state.stopping) silence();
+  if (manual && running) skipStart();
   state.manual = manual;
   $("modeManual").setAttribute("aria-pressed", manual); $("modeDrive").setAttribute("aria-pressed", !manual);
   $("manualUi").hidden = !manual; $("driveUi").hidden = manual;
@@ -453,8 +468,8 @@ function setMode(manual) {
     $("rpmSlider").value = Math.round(state.rpm); state.throttle = Number($("thrSlider").value);
   }
 }
-$("modeManual").onclick = () => setMode(true);
-$("modeDrive").onclick = () => setMode(false);
+$("modeManual").onclick = (e) => { letGo(e); setMode(true); };
+$("modeDrive").onclick = (e) => { letGo(e); setMode(false); };
 $("rpmSlider").oninput = (e) => { state.rpm = Number(e.target.value); };
 $("thrSlider").oninput = (e) => { state.throttle = Number(e.target.value); };
 (function positions() {
@@ -464,7 +479,9 @@ $("thrSlider").oninput = (e) => { state.throttle = Number(e.target.value); };
   state.rpm = idleOf(state.position);
   for (const p of withLoops) {
     const b = el("button", { class: "btn", "aria-pressed": p === state.position }, posLabel(p));
-    b.onclick = async () => {
+    b.onclick = async (e) => {
+      letGo(e);
+      if (state.stopping) silence();
       state.position = p;
       $("positions").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
       drawMeter();

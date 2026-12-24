@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
+from scipy import signal
 
 PRE_ROLL_S = 0.08
 SETTLE_WINDOW_S = 1.0
@@ -13,6 +14,7 @@ JOIN_S = 0.3                      # the idle loop comes in over the first half o
 STOP_FADES_S = (0.12, 0.18)
 POP_S = (0.012, 0.085)            # cut this long before and after the time given for a pop,
 POP_FADES_S = (0.006, 0.05)       # with these fades
+POP_HZ = 160.0                    # below this a pop is mostly the engine that ran behind it, at another pitch than the loops
 
 
 def _frame_db(y: np.ndarray, sr: int, hop: int) -> np.ndarray:
@@ -93,10 +95,13 @@ def _faded(y: np.ndarray, sr: int, fades: tuple) -> np.ndarray:
 
 def extract_stop(y: np.ndarray, sr: int) -> np.ndarray:
     """A shut-off clip, trimmed to begin while the engine still idles: it comes in while the idle loop goes out."""
-    return _faded(y, sr, STOP_FADES_S)
+    db = _frame_db(y, sr, sr // 100)
+    silent = int(np.argmax(db > db.max() - 60.0)) * (sr // 100)                           # the empty lead-in of an edited file
+    return _faded(y[silent:], sr, STOP_FADES_S)
 
 
 def extract_pops(y: np.ndarray, sr: int, at: list) -> list:
     """The bangs at the given times (seconds of the clip), each on its own."""
+    y = signal.sosfiltfilt(signal.butter(3, POP_HZ, "high", fs=sr, output="sos"), y)
     cut = lambda t: y[max(int((t - POP_S[0]) * sr), 0):int((t + POP_S[1]) * sr)]
     return [_faded(cut(t), sr, POP_FADES_S) for t in at]

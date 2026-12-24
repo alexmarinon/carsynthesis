@@ -144,8 +144,11 @@ def _silence(x, e):
     db = db + 9.0 * e.turbo / (1 + (800 / f) ** 2)                                   # waves too short to pass the turbine whole
     db = db + 36.0 * e.muffler / (1 + (np.log2(f / 2600) / 1.5) ** 2)                # packing, around waves that fit its depth
     at = np.arange(np.log2(70.0), np.log2(6000.0), 1 / 3)                            # chambers, catalyst and bends favour the same pitches at any revs
-    ring = ndimage.gaussian_filter1d(np.random.default_rng(2002 + e.seed).standard_normal(len(at)), 0.4) / 0.82
-    db = db + 2.5 * np.interp(np.log2(f), at, ring, 0.0, 0.0)
+    ring = 2.5 * ndimage.gaussian_filter1d(np.random.default_rng(2002 + e.seed).standard_normal(len(at)), 0.4) / 0.82
+    around = ndimage.uniform_filter1d(ring, 3)
+    ring = np.clip(around + np.clip(ring - around, -2.4, 2.4), -3.0, 5.5)            # a pitch that stands out further is a honk
+    ring = np.concatenate([[0.0], ring, [0.0]])
+    db = db + np.interp(np.log2(f), at[0] + np.arange(-1, len(at) + 1) / 3, ring)
     return signal.oaconvolve(x, _filter(-db, m))[:len(x)]
 
 

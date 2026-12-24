@@ -93,7 +93,7 @@ def test_pops_keep_the_level_they_have_against_the_idle_of_their_recording(tmp_p
     man = car(tmp_path, ["file: raw/a.mp3, position: exhaust, kind: idle, trim: [0, 4], pops: [2.0]", "file: raw/a.mp3, position: exhaust, kind: pops, trim: [4, 6], pops: [4.5, 5.25]"])
     y, z = noise(4, 0.02, 4), noise(2, 0.02, 5)
     for x, at, a in ((y, 2.0, 0.3), (z, 0.5, 0.2), (z, 1.25, 0.1)):
-        x[int(at * SR):int(at * SR) + 200] += a
+        x[int(at * SR):int(at * SR) + 200] += a * np.sin(np.arange(200) * 2 * np.pi * 1000 / SR)
     loops = [idle(850, 0.04)]
     shots = pipeline.extract_oneshots(man, [heard(man, 0, y, 850.0), heard(man, 1, z, None)], loops)
     assert [o.name for o in shots] == ["pop1", "pop2", "pop3"]
@@ -149,3 +149,60 @@ def test_a_sample_stays_below_full_scale_at_another_rate(tmp_path):
     pipeline.write_oneshots(man, [shot], tmp_path)
     got = pipeline.audio_io.decode(next((tmp_path / "oneshots").rglob("*.wav")))
     assert np.abs(got).max() < 1.05 * peak and shot.vs_idle_db < -1.0 and abs(shot.volume / 0.5 - 10 ** (-shot.vs_idle_db / 20)) < 1e-6
+
+
+def test_a_pop_after_the_end_of_the_recording_is_refused_by_name(tmp_path, monkeypatch):
+    man = car(tmp_path, ["file: raw/a.mp3, position: exhaust, kind: idle, pops: [1.0, 4.5]"])
+    monkeypatch.setattr(pipeline.audio_io, "decode_kept", lambda *a, **k: noise(4, 0.1))
+    monkeypatch.setattr(pipeline.audio_io, "probe", lambda path: {})
+    with pytest.raises(pipeline.audio_io.AudioError, match=r"a\.mp3.*4\.5 s.*ends at 4\.0"):
+        pipeline.track_clip(man, man.clips[0])
+
+
+def test_stops_and_pops_go_by_the_idle_of_their_own_recording(tmp_path):
+    man = car(tmp_path, ["file: raw/w.mp3, position: exhaust, kind: idle", "file: raw/a.mp3, position: exhaust, kind: idle, trim: [0, 4]",
+                         "file: raw/a.mp3, position: exhaust, kind: coast, trim: [4, 8], pops: [6.0]", "file: raw/a.mp3, position: exhaust, kind: shut_off, trim: [8, 9.07]"])
+    y = noise(4, 0.02, 5)
+    y[2 * SR:2 * SR + 200] += 0.3 * np.sin(np.arange(200) * 2 * np.pi * 1000 / SR)
+    clips = [heard(man, 0, noise(4, 0.01, 7), 850.0), heard(man, 1, noise(4, 0.1, 4), 1300.0), heard(man, 2, y, 2500.0), heard(man, 3, stopping(), None)]
+    loops = [idle(850, 0.02), idle(1300, 0.05)]
+    stop, bang = pipeline.extract_oneshots(man, clips, loops)
+    assert stop.idle_rpm == bang.idle_rpm == 1300.0
+    assert abs(rms(stop.audio[int(0.12 * SR):int(0.17 * SR)]) - rms(loops[1].audio)) < 1.0
+    assert abs(np.abs(bang.audio).max() - 0.15) < 0.05               # half as loud as recorded, like the 1300 loop
+
+
+def test_a_sample_recorded_where_the_idle_loop_is_derived_leads_to_that(tmp_path):
+    man = car(tmp_path, ["file: raw/a.mp3, position: exhaust, kind: idle", "file: raw/b.mp3, position: exterior, kind: shut_off"],
+              "derive:\n  - {position: exterior, from: exhaust, method: yard}")
+    loops, silence = [idle(850), idle(850, 0.03, "exterior", True)], np.zeros(int(0.2 * SR))
+    shot, = pipeline.extract_oneshots(man, [heard(man, 1, np.concatenate([silence, stopping()]), None)], loops)
+    pipeline.set_volumes(loops, [shot])
+    assert shot.idle_rpm == 850.0 and shot.volume == loops[1].volume
+    assert abs(rms(shot.audio[int(0.12 * SR):int(0.17 * SR)]) - rms(loops[1].audio)) < 1.5          # the empty lead-in is gone
+
+
+def test_samples_without_a_level_reach_derived_positions_and_a_jump_there_is_said(tmp_path):
+    man = car(tmp_path, ["file: raw/a.mp3, position: exhaust, kind: cold_start", "file: raw/b.mp3, position: exhaust, kind: pops, pops: [0.5]"])
+    loops, notes = [idle(1250), idle(850, 0.05, "interior")], []
+    shots = pipeline.extract_oneshots(man, [start_clip(man, 0, 1250.0), heard(man, 1, noise(1, 0.1), None)], loops, moves={"interior": ("exhaust", lambda y: 0.5 * y + 1e-3)}, notes=notes)
+    by = {(o.position, o.kind): o for o in shots}
+    assert len(by) == 4 and by["interior", "pop"].vs_idle_db is None
+    assert abs(np.abs(by["interior", "pop"].audio).max() / np.abs(by["exhaust", "pop"].audio).max() - 1) < 0.02
+    assert all(abs(o.audio[0]) < 1e-9 and abs(o.audio[-1]) < 1e-9 for o in shots)
+    assert by["interior", "start"].idle_rpm == 850.0 and sum("interior" in n and "pitch will jump" in n for n in notes) == 1
+
+
+def test_a_lowered_sample_is_played_louder_than_the_loops_not_cut_off_at_full_volume():
+    loops = [idle(850), idle(3000)]
+    shot = OneShot("exhaust", "start", noise(1, 0.1), "s", vs_idle_db=-12.0, idle_rpm=850.0)
+    pipeline.set_volumes(loops, [shot])
+    assert abs(20 * np.log10(shot.volume / loops[0].volume) - 12.0) < 1e-6 and max(shot.volume, *(lp.volume for lp in loops)) == 1.0
+
+
+def test_a_pop_leaves_the_engine_behind_it():
+    t = np.arange(SR) / SR
+    engine = 0.3 * np.sin(2 * np.pi * 47 * t)
+    bang = 0.2 * np.sin(2 * np.pi * 800 * t) * ((t > 0.5) & (t < 0.52))
+    a, b = (oneshots.extract_pops(y, SR, [0.5])[0] for y in (bang, bang + engine))
+    assert np.abs(a - b).max() < 0.02

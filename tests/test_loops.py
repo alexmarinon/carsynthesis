@@ -369,3 +369,19 @@ def test_a_clip_followed_once_gives_the_loops_it_gives_afresh(blips):
     other = {k: v for k, v in blips.items() if k != "followed"}
     a, b = (loops.build_loop([dict(c, y=blips["y"][::-1].copy())], 2500.0, "off", HINTS, CFG) for c in (kept, other))
     assert np.array_equal(a["audio"], b["audio"])                                         # a copy with other audio is followed anew
+
+
+def test_a_spliced_loop_is_evened_out_band_by_band_and_stays_seamless(hold):
+    n, per_cycle = 3 * SR, SR // 25
+    t = np.arange(n) / SR
+    low, high = np.sin(2 * np.pi * 50 * t), 0.3 * np.sin(2 * np.pi * 1000 * t)
+    swell = 10 ** (4 * np.sin(2 * np.pi * t / 1.5) / 20)
+    burble = 1 + 0.5 * np.sin(2 * np.pi * 25 * t)
+    y = (low / swell + high * swell) * burble
+    out = loops._even_out(y, SR, per_cycle)
+    level = lambda x, a, b: 10 * np.log10([np.mean(np.abs(np.fft.irfft(np.fft.rfft(x) * ((f := np.fft.rfftfreq(n, 1 / SR)) > a) * (f < b), n))[i:i + SR // 5] ** 2) for i in range(0, n, SR // 5)])
+    for a, b in ((0, 300), (300, 5000)):
+        assert np.ptp(level(y, a, b)) > 6.0 and np.ptp(level(out, a, b)) < 3.0
+    assert abs(out[0] - out[-1]) < 2 * np.abs(np.diff(out)).max()
+    beat = lambda x: np.abs(np.fft.rfft(np.abs(x)))[25 * 3] / np.abs(np.fft.rfft(np.abs(x)))[0]
+    assert abs(beat(out) / beat(y) - 1) < 0.05                       # what comes round with the engine cycle is left alone

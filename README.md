@@ -169,7 +169,8 @@ cars/<slug>/out/
 - All loops of a position start at the same point of the engine cycle, and the phases of their first engine orders are
   brought to within 45 degrees of the loop below, so neighbouring loops crossfade in a game engine without phasing or a hole in
   the bass. For that the player must keep all loops at the same point of the cycle. Volumes for a crossfade at `x` (0 to 1):
-  `(1 - x) ^ 0.75` and `x ^ 0.75`, also between `on` and `off`. Equal power (`^ 0.5`) makes the hum swell by about 2.5 dB between every two loops.
+  `(1 - x) ^ 0.75` and `x ^ 0.75`, also between `on` and `off`. The idle loop (`load: any`) is the lowest loop of both: it takes no
+  part in the crossfade between them, only in that over the revs. Equal power (`^ 0.5`) makes the hum swell by about 2.5 dB between every two loops.
 - `on` loops come from material where RPM was rising or held, `off` loops from falling RPM. Where one
   of the two is short near an RPM the builder fills in from the other and says how much.
 - With `rpms: auto`, loops sit on the `step` grid and at every RPM a `hold` recording sits at; a grid
@@ -214,7 +215,8 @@ makes up for that.
 Several idles are told apart: the start leads to the idle loop nearest the RPM at which it settles (`idle_loop_rpm`). When it
 settles near none of them, the report says that the pitch will jump there.
 
-Positions that are derived, or simulated, have a start, a stop and pops of their own; play the one of the position in use.
+Derived positions have a start, a stop and pops of their own, made from those of the position they come from; play the one of the
+position in use. A simulated car has a start for each position, but no stop and no pops.
 
 ## Playing them
 
@@ -233,9 +235,9 @@ script can be read as an example.
   rpm_heard = rpm * (1 + 0.012 * w)
   ```
 - **Pops.** After a lift-off from high revs (above about 40 % of the redline) play one to three of them while the revs fall through the lower third of the range,
-  never the same one twice running. Their level is made for the `volume` of the `off` loop then sounding, times 0.6 at low revs. At a
-  limiter cut the `on` loops for some 50 ms and play one into the gap at up to twice their volume; under a sounding loop
-  it would not be heard.
+  never the same one twice running. Their level is made for the `volume` of the `off` loop then sounding, times 0.6 at low revs.
+- **Limiter.** Cut the `on` loops for some 50 ms every 0.1 to 0.15 s, and play a pop into most of the gaps at about 1.2 times the
+  `volume` of the `on` loop; under a sounding loop it would not be heard. The peaks of a pop reach full scale, so leave the master some room.
 
 ## A car without recordings
 

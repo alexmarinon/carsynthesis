@@ -856,11 +856,11 @@ def test_volumes_follow_the_ear_and_keep_a_share_of_the_real_range():
     shot = pipeline.OneShot("exhaust", "start", np.zeros(10), "s", vs_idle_db=-6.0, idle_rpm=800.0)
     pipeline.set_volumes(loops, [shot])
     db = [20 * np.log10(lp.volume) for lp in loops]
-    assert max(lp.volume for lp in loops) == 1.0
+    assert max(x.volume for x in [*loops, shot]) == 1.0
     assert abs((db[2] - db[1]) - 10 * pipeline.VOLUME_SHARE) < 0.05
     deaf = 30.2                                                  # dB by which the ear takes 50 Hz as quieter than 1 kHz
     assert abs((db[2] - db[0]) - (pipeline.VOLUME_SHARE * (20 + deaf) - deaf)) < 0.2
-    assert abs(shot.volume / loops[0].volume - 1.995) < 0.01 or shot.volume == 1.0
+    assert abs(shot.volume / loops[0].volume - 1.995) < 0.01
 
 
 def test_a_yard_keeps_the_loop_seamless_and_its_tilt(good_loop):
@@ -882,3 +882,12 @@ def test_an_eq_is_laid_over_the_recordings(tmp_path):
     fc, a = position.band_spectrum_db(clips[0].y, pipeline.SR)
     _, b = position.band_spectrum_db(pipeline.equalised(man, clips)[0].y, pipeline.SR)
     assert np.allclose((b - a)[fc < 350], 0.0, atol=0.3) and np.allclose((b - a)[(fc > 1300) & (fc < 8000)], 6.0, atol=0.3)
+
+
+@pytest.mark.parametrize("output", ["sample_rate: 22050", "export: [source]"])
+def test_loops_stay_below_full_scale_at_the_rate_they_are_written_at(tmp_path, output):
+    man = car(tmp_path, [("a", "exhaust", "idle")], "output: {peak_dbfs: 0, " + output + "}")
+    y = np.sign(np.sin(2 * np.pi * 100.3 * np.arange(pipeline.SR) / pipeline.SR + 0.1))      # square edges overshoot when resampled
+    loops = [pipeline.Loop("exhaust", "on", 3000.0, y, 25, 1.0, 0.0, ["x"])]
+    pipeline.apply_levels(man, loops)
+    assert np.abs(pipeline.export._resample_loop(loops[0].audio, pipeline.SR, 22050 if "rate" in output else 44100)).max() <= 1.0

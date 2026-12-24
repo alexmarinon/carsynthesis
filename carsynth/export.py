@@ -9,6 +9,7 @@ import numpy as np
 from . import audio_io
 
 PRESETS = ("generic", "beamng", "sfz", "source")
+SOURCE_SR = 44100
 LOAD_WORD = {"on": "on", "off": "off", "any": "idle"}
 
 
@@ -102,7 +103,7 @@ def export_source(man, loops: list, out_dir: Path, sr: int) -> list:
         notes = {}
         for name, lp in picks.items():
             path = out_dir / f"{man.slug}_{position}_{name}.wav"
-            audio_io.write_audio(path, _resample_loop(lp.audio, sr, 44100), 44100, 16, "wav", loop=True)
+            audio_io.write_audio(path, _resample_loop(lp.audio, sr, SOURCE_SR), SOURCE_SR, 16, "wav", loop=True)
             notes[name] = {"file": path.name, "rpm": lp.rpm}
             written.append(path)
         (out_dir / f"{man.slug}_{position}_source.json").write_text(json.dumps({"highest_loop_rpm": top, "samples": notes}, indent=1))

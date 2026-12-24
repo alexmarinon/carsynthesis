@@ -88,9 +88,9 @@ def colour(y):
     return [10 * np.log10(mean(c, 1 / 6) / mean(c, 1.0)) for c in 300 * 2.0 ** (np.arange(25) / 6)]
 
 
-@pytest.mark.parametrize("position", ["exhaust", "exterior"])
-def test_no_tone_colour_stands_still_while_the_revs_move(tmp_path, position):
-    e = engine(tmp_path)
+@pytest.mark.parametrize("position, seed", [("exhaust", 1), ("exterior", 1), ("exhaust", 8)])
+def test_no_tone_colour_stands_still_while_the_revs_move(tmp_path, position, seed):
+    e = dataclasses.replace(engine(tmp_path), seed=seed)
     got = np.array([colour(virtual.steady(e, r, 1.0, position, i, 3.0)) for i, r in enumerate((1600.0, 2150.0, 2750.0, 3400.0, 4100.0, 4900.0, 5800.0, 6700.0))])
     assert got.min(0).max() < 2.0 and got.max(0).min() > -4.0
 

@@ -39,8 +39,10 @@ STRAY = 0.3                   # and of the draw that keeps two rounds through th
 POP_HZ, POP_DB = 300.0, 5.0   # a cycle whose peak above that frequency stands that far over the usual one holds a pop;
 TICK_HZ, TICK_DB = 2000.0, 8.0          # one whose treble peaks that much further out of its own hiss than usual, a tick
 BODY_HZ = 125.0               # level steps are heard above this
+HUM_SHARE = 0.2               # what counts of the hum below it when grains are levelled: some, or gusts above make it pump
 VARIETY_REACH = 0.12          # cost beyond that of the best grain accepted for the sake of cfg["variety_s"]
 DIRECTION_PENALTY = 0.08      # deviation equivalent of using material of the other load direction
+VARIETY_DIRECTION_PENALTY = 0.14          # the same where a loop strings many cycles: throttles that take turns are heard as pumping
 LEVEL_CYCLES = 3              # cycles over which a grain's level is measured
 LEVEL_PENALTY = 0.005         # deviation equivalent of each dB between a grain and the source level
 SLOT_PENALTY = 0.02           # deviation equivalent of one more junction per cycle
@@ -54,6 +56,9 @@ SLIP_MEMORY = 0.5             # weight of the newest cycle in the running cycle 
 FOLLOW_PASSES = 2             # the second pass measures cycles the first has already straightened
 FOLLOW_BLOCK = 1 << 18        # samples of a long run read at a time; bounds the memory, not the result
 MAX_GAIN_DB = 9.0
+SWELL_HZ = (150.0, 500.0, 2000.0)        # bands in which a spliced loop is kept from rising and falling,
+SWELL_S = 0.4                 # as heard over this long, at least three engine cycles;
+SWELL_KEPT = 0.3              # this share of it stays, as no engine is quite even
 OVERSAMPLE = 8
 FIR_TAPS_PER_PHASE = 16
 
@@ -130,12 +135,14 @@ class _Track:
     def dev_at(self, phase):
         return np.interp(phase, self.phase, self.dev)
 
-    def rms(self, phase0: float, phase1: float, above: float = 0.0) -> float:
-        if above not in self._energy:
+    def rms(self, phase0: float, phase1: float, above: float = 0.0, hum: float = 0.0) -> float:
+        """Level between two phases, of what lies above a frequency and a share `hum` of what lies below."""
+        key = (above, hum)
+        if key not in self._energy:
             y = signal.sosfiltfilt(signal.butter(2, above, "high", fs=self.sr, output="sos"), self.y) if above else self.y
-            self._energy[above] = np.concatenate([[0.0], np.cumsum(y ** 2)])
+            self._energy[key] = np.concatenate([[0.0], np.cumsum(((1.0 - hum) * y + hum * self.y) ** 2)])
         i0, i1 = (int(round(float(self.time_at(p)) * self.sr)) for p in (phase0, phase1))
-        return float(np.sqrt((self._energy[above][i1] - self._energy[above][i0]) / max(i1 - i0, 1)))
+        return float(np.sqrt((self._energy[key][i1] - self._energy[key][i0]) / max(i1 - i0, 1)))
 
     def stride(self, phase: np.ndarray) -> float:
         """Largest step, in clip samples, between successive crank phases."""
@@ -316,19 +323,19 @@ def _steady_runs(tracks: list[_Track], guard: float, n_min: int, n_max: int, cyc
 def _set_gains(windows: list[_Window]) -> None:
     """Bring every window to the length-weighted mean level of all of them."""
     for w in windows:
-        w.gain = w.track.rms(w.a, w.b, BODY_HZ)
+        w.gain = w.track.rms(w.a, w.b, BODY_HZ, HUM_SHARE)
     level = np.sqrt(sum(w.length * w.gain ** 2 for w in windows) / sum(w.length for w in windows))
     limit = 10 ** (MAX_GAIN_DB / 20)
     for w in windows:
         w.gain = float(np.clip(level / (w.gain + 1e-12), 1 / limit, limit))
 
 
-def _source_level(tracks: list[_Track], guard: float, reach: float = REACH, above: float = 0.0) -> float:
+def _source_level(tracks: list[_Track], guard: float, reach: float = REACH, *band: float) -> float:
     """Duration-weighted RMS of all material within reach of the target that matches the load."""
     energy = duration = 0.0
     for w in _windows(tracks, reach, guard):
         seconds = float(w.track.time_at(w.b) - w.track.time_at(w.a))
-        energy += seconds * w.track.rms(w.a, w.b, above) ** 2
+        energy += seconds * w.track.rms(w.a, w.b, *band) ** 2
         duration += seconds
     return float(np.sqrt(energy / duration)) if duration else 0.0
 
@@ -336,7 +343,7 @@ def _source_level(tracks: list[_Track], guard: float, reach: float = REACH, abov
 def _level_gain(win: _Window, phase: float, level: float) -> float:
     """Gain that brings the few cycles of a window around a clip phase to the source level."""
     start = float(np.clip(phase - 0.5 * LEVEL_CYCLES, win.a, max(win.a, win.b - LEVEL_CYCLES)))
-    return level / (win.track.rms(start, min(start + LEVEL_CYCLES, win.b), BODY_HZ) + 1e-12)
+    return level / (win.track.rms(start, min(start + LEVEL_CYCLES, win.b), BODY_HZ, HUM_SHARE) + 1e-12)
 
 
 def _align(windows: list[_Window], per_cycle: int) -> np.ndarray:
@@ -464,7 +471,7 @@ def _slot_grains(passes: list[_Window], slots: int, cut: float, level: float, wa
                 u = v0 + w.offset + np.array([0.0, 0.5, 1.0]) / slots
                 dev = w.track.dev_at(u)
                 gain = _level_gain(w, u[1], level)
-                cost = (float(np.max(np.abs(dev))) + (0.0 if w.matches else DIRECTION_PENALTY)
+                cost = (float(np.max(np.abs(dev))) + (0.0 if w.matches else VARIETY_DIRECTION_PENALTY if wanted else DIRECTION_PENALTY)
                         + LEVEL_PENALTY * abs(20 * np.log10(gain)))
                 found.append((cost, float(dev[1]), v0, w, gain))
         if not found:
@@ -545,6 +552,24 @@ def _chain_grains(passes: list[_Window], template: np.ndarray, level: float, n_m
             _, _, v0, w, gain = chosen[s][int(round(q * (len(chosen[s]) - 1)))]
             chain.append(_Segment(w, v0, v0 + 1.0 / slots, float(np.clip(gain, 1 / limit, limit))))
     return chain, slots
+
+
+def _even_out(y: np.ndarray, sr: int, per_cycle: int) -> np.ndarray:
+    """Take most of the slow rise and fall out of a loop spliced from recordings of different tone, which one gain for each
+    part cannot do. Filters and gains wrap round, so the loop stays seamless."""
+    n, width = len(y), max(int(SWELL_S * sr), 3 * per_cycle)
+    if n < 2 * width:
+        return y
+    kernel = np.roll(np.pad(np.hanning(width) / np.hanning(width).sum(), (0, n - width)), -(width // 2))
+    spec, smooth, f = np.fft.rfft(y), np.fft.rfft(kernel), np.maximum(np.fft.rfftfreq(n, 1 / sr), 1e-3)
+    out, below = np.zeros(n), np.zeros(len(f))
+    for edge in (*SWELL_HZ, 1e9):
+        upto = 0.5 - 0.5 * np.sin(np.pi * np.clip(np.log2(f / edge), -0.5, 0.5))
+        band, below = np.fft.irfft(spec * (upto - below), n), upto
+        power = np.fft.irfft(np.fft.rfft(band ** 2) * smooth, n)
+        db = 10 * np.log10(np.maximum(power / max(np.mean(band ** 2), 1e-30), 1e-6))
+        out += band * 10 ** (np.clip(-(1 - SWELL_KEPT) * db, -MAX_GAIN_DB, MAX_GAIN_DB) / 20)
+    return out
 
 
 def _sensitivity(passes: list[_Window], per_cycle: int, level: float) -> np.ndarray:
@@ -641,7 +666,7 @@ def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg
     tracks = [_Track(c, target_rpm, load, cycle_revs) for c in clips if int(c["sr"]) == sr]
     guard = 2.0 * CROSSFADE_S * sr / per_cycle
     level = _source_level(tracks, guard, cfg.get("reach", REACH))
-    body = _source_level(tracks, guard, cfg.get("reach", REACH), BODY_HZ)
+    body = _source_level(tracks, guard, cfg.get("reach", REACH), BODY_HZ, HUM_SHARE)
     if n_max < n_min or level <= 0.0:
         return None
 
@@ -665,6 +690,8 @@ def build_loop(clips: list[dict], target_rpm: float, load: str, hints: dict, cfg
         return None
     n_cycles = int(round(sum(s.length for s in chain)))
     audio = _render(chain, n_cycles, int(round(n_cycles * per_cycle)), sr, sensitivity)
+    if meta["planner"] != "runs":
+        audio = _even_out(audio, sr, cycle)
     audio *= level / (np.sqrt(np.mean(audio ** 2)) + 1e-12)
     ends = [s.win.track.dev_at(np.array([s.v0, s.v1]) + s.win.offset) for s in chain]
     order = {id(t): i for i, t in enumerate(tracks)}
