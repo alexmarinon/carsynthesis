@@ -20,8 +20,8 @@ import numpy as np
 import soundfile as sf
 from scipy import fft
 
-from . import __version__, oneshots, pipeline, virtual
-from .accessory import _clunk, _drift, _place as _inside
+from . import __version__, oneshots, pipeline, preview, virtual
+from .accessory import _clunk, _drift
 from .manifest import ManifestError
 from .quality import loudness_db
 from .virtual import SR, numbers, read_yaml
@@ -40,36 +40,67 @@ TURBO_SHARE = 0.65            # the same for the turbo over its shaft speed
 ENGINE_DBA = {"outside": -24.0, "cabin": -31.0}      # the loudest loop at its volume, dB(A) re full scale, as in the other packs
 
 # Blows through the block: level of the bands (dB), how long they ring (s, amplitude to 1/e), and how much of a blow is the same every time.
-KNOCK_DB = ((90, -16), (180, -10), (400, -5), (800, -1), (1300, 0), (2200, -2), (3200, -7), (4500, -11), (5600, -12), (8000, -20), (12000, -28))
+KNOCK_DB = ((90, -14), (180, -8), (400, -5), (800, -1), (1300, 0), (2200, -2), (3200, -7), (4500, -11), (5600, -12), (8000, -20), (12000, -28))
 KNOCK_S = ((90, 0.020), (300, 0.011), (800, 0.006), (1500, 0.0042), (3000, 0.0030), (6000, 0.0020), (12000, 0.0014))
-LINGER_SLOW = 0.17               # more of it where the next blow is long in coming
-LINGER, LINGER_S = (0.50, 0.08), 0.028   # a blow goes on in rods, pan, manifolds and tin: its share of the start, idling and at full load, and how long (s)
+FRESH_DB, FRESH_S = (7.0, 2.0), 0.25     # the first charges light late in a cold chamber and go off harder: dB at 1.5 kHz and per octave, and how soon that is over
+LINGER, LINGER_S = (0.50, 0.08), 0.028   # a blow goes on in rods, pan, manifolds and tin: its share of the start at idle and at speed, and how long (s)
 RISE_S = ((300, 0.0020), (900, 0.0014), (2000, 0.0006), (5000, 0.0002))      # the treble strikes first, the body of the block swells after it
 LINGER_SAME = ((800, 0.95), (2400, 0.6), (4800, 0.3), (9000, 0.0))         # what is the same every time fades out of it, the treble first
 KNOCK_SAME = ((150, 0.97), (600, 0.95), (1500, 0.95), (4000, 0.96), (9000, 0.88))
-TICK_DB = ((200, -20), (500, -9), (1000, -2), (2000, -1), (3500, -2), (5000, -4), (8000, -9), (12000, -16))
-TICK_S = ((200, 0.010), (1000, 0.006), (3000, 0.004), (12000, 0.0015))
+TICK_DB = ((90, -11), (180, -6), (500, -6), (1000, -2), (2000, -1), (3500, -4), (5000, -6.5), (8000, -11.5), (12000, -18.5))
+TICK_S = ((90, 0.016), (200, 0.010), (1000, 0.006), (3000, 0.004), (12000, 0.0015))
 TICK_SAME = ((200, 0.9), (2000, 0.8), (8000, 0.6))
-# Level of every stem outside, dB(A): at 3000 rpm under full load, dB per tenfold of the revs, and what is left with no fuel, at idle fuel and at a third.
+TICKS = ((-14.0, 0.0), (4.0, 0.0), (370.0, -6.0), (585.0, -6.0), (35.0, -17.0), (58.0, -17.0), (80.0, -17.0))   # degrees and dB: pump, needle, valves, and the gears in the gaps between two firings, which a real engine leaves almost quiet
+TICK_OWN, TICK_LOOSE, DRY_DB = 3.0, 1.5, 14.0      # how they differ between the cylinders for good and from stroke to stroke, and what pump and needle lose without fuel (dB)
+GRIND, WHINE = 0.013, 0.002               # gears and bearings: their roar and their whine against the ticks
 TAIL_DB = ((30, -5), (60, -4), (125, -1), (250, 4), (500, 1), (1000, -4), (2000, -2), (4000, -3), (12000, -4))      # the tone at the tail pipe, against that of the petrol engines
+# The puffs are not alike. Recorded straight sixes under load have order 4.5 9 to 20 dB under the firing order (one has them level) and order 7.5 3 to 38 dB, the others lower.
+HALVES = (0.00035, 0.09, 0.22)            # in a six every second firing goes through the other half of manifold and turbine: later (s), weaker and wider (shares)
+UNLIKE = (0.08, 0.07)                     # what else sets the cylinders apart for good: strength and width of their puffs (shares)
+ONCE = 0.3                                # and what is left of their beat once a turn: recorded sixes have it 26 to 34 dB under the firing order
+LOOSE = (0.11, 0.15, 0.11)                # and from cycle to cycle: strength, rise and fall
+EDDY = (300.0, 2200.0, 0.10, 0.25)        # the rush of the gas: from, to (Hz), strength without fuel, and what full fuel adds
+RUMBLE = (110.0, 260.0, 0.08, 0.24)       # the large eddies that every puff drags through the pipe: from, to (Hz), strength without fuel, and what full fuel adds
+DRAUGHT = 1.00                            # low eddies in the pipe to the air box, against the rush of the air
+GULP = (0.15, 0.35, 0.25, 0.0018)         # an inlet valve that shuts throws the air back: size of that wave against the stroke, how it differs between cylinders and from cycle to cycle, and how much later (s) it comes from the far end
+INTAKE_REACH = np.pi / 3                  # how far the strokes of the intake may be from the puffs of the exhaust at idle, in the phase of the firing order
+# Level of every stem outside, dB(A): at 3000 rpm under full load, dB per tenfold of the revs, and what is left with no fuel, at idle fuel and at a third.
 LOADS = (0.0, IDLE_LOAD, 0.35, 1.0)
-LEVEL = {"exhaust": (0.0, 33.0, (-13.0, -10.5, -6.0, 0.0)), "combustion": (-3.0, 28.0, (-14.0, 0.0, 2.0, 0.0)), "mechanical": (-12.5, 14.0, (-0.5, -1.0, -0.5, 0.0)),
+LEVEL = {"exhaust": (0.0, 33.0, (-13.0, -10.5, -6.0, 0.0)), "combustion": (-3.0, 28.0, (-14.0, 0.0, 2.0, 0.0)), "mechanical": (-6.0, 24.0, (-3.0, -1.0, -0.5, 0.0)),
          "intake": (-11.0, 40.0, (-8.0, -7.0, -4.0, 0.0)), "fan": (-14.0, 36.0, (0.0, 0.0, 0.0, 0.0))}
-TURBO_DB, STARTER_DB = -13.0, 5.0         # the turbo at full speed on the same scale; the starter against the idle that follows
+TIGHT = (0.88, 1.06)              # what the cylinders hold of their air as the starter turns them; running, they have no time to leak
+STARTER_J, STARTER_FREE = 0.30, 235.0     # armature against the crank, both as the crank feels them, and its speed without a load, rpm of the crank
+TURBO_DB, STARTER_DB = -13.0, 4.0         # the turbo at full speed on the same scale; the starter against the idle that follows
 CHANGE_DB = {"outside": -3.0, "cabin": 4.0}          # the loudest 20 ms of a gear change against the warm idle
-# The starter: its spectrum, and how much of it is left from one compression (phase 0) to the next, below 800 Hz, up to 2.5 kHz and above, as recorded at a straight six.
-STARTER_TONE = ((60, -18), (125, -24), (250, -20), (500, -9), (1000, -4), (2000, -2), (4000, -6), (8000, -16), (14000, -28))
-SQUEEZED_DB = ((-13, -11, -4, -1, 0, -1, -3, -5, -9, -11), (-14, -12, -4, -1, 0, 0, -2, -4, -8, -11), (-8, -8, -4, -3, -2, -1, -1, 0, -2, -4))
+# The starter: spectrum of its noise under load; teeth of ring gear, reduction gear and armature per turn of the crank and how loud they howl; what is left of low,
+# middle and treble (dB) while the crank runs ahead; the pull that counts as full, against its stall; how far the pinion runs out of true (rad).
+# Then how the clutch housing rings on (dB, s), and the pinion thrown in.
+STARTER_TONE = ((60, -8), (125, -6), (250, -6), (500, -4), (1000, -6), (2000, -3), (4000, -2), (8000, -6), (14000, -13))
+STARTER_TEETH, STARTER_WHINE, STARTER_FREE_DB, STARTER_PULL, STARTER_WOBBLE = (118, 352, 828), (0.45, 0.35, 0.50), (-16.0, -16.0, -14.0), 0.60, 0.7
+HOUSING_DB, HOUSING_S = -2.0, 0.035
+CLUNK_TONE = ((60, -30), (125, -20), (250, -14), (500, -9), (1000, -6), (2000, -3), (4000, -2), (8000, -5), (14000, -12))
+# The engine in its rubbers: where it rocks (Hz), and what in frame and body answers: Hz, sharpness, share.
+MOUNT_HZ, MOUNT_Q, FRAME, SHAKE_DB = 13.0, 1.5, ((26, 3.0, 1.0), (38, 4.0, 0.9), (55, 4.0, 0.7), (82, 5.0, 0.5), (118, 5.0, 0.35), (170, 5.0, 0.2)), -13.0
 LEVER_DB = ((63, -4), (125, -1), (250, -3), (500, -7), (1000, -11), (2000, -14), (4000, -19), (8000, -23), (14000, -30))
+# The places. Seconds to fade by 60 dB by frequency; what a yard sends back in all, dB of the sound itself; the size of the cabin in metres, back, across and up;
+# up to which pitch (Hz) and by how much at most (dB) it favours its own; where the driver's head is.
+YARD_S = ((250, 0.55), (1000, 0.45), (4000, 0.28), (10000, 0.15))
+YARD_DB = ((120, -40), (250, -13), (500, -8), (2500, -9), (6000, -17), (12000, -30))
+CABIN_M, CABIN_S = (2.90, 1.45, 1.20), ((100, 0.20), (500, 0.18), (1000, 0.155), (4000, 0.13), (10000, 0.095))
+WALLS = {"combustion": 2.9, "mechanical": 3.1}, 0.5      # where the block radiates from (m), and the share of what stands out of it in the open that faces away from the bulkhead
+HOLLOW, EAR = (260.0, 3.5), (1.15, 1.05, 0.95)
+WAY_IN = {"lever": ((1.0, 0.65, 0.3), (1.2, 0.8, 0.7)), "exhaust": ((0.7, 0.2, 0.0), (2.9, 0.8, 0.1)), "intake": ((0.0, 0.7, 0.3), (0.3, 1.4, 1.0)), "fan": ((0.0, 0.2, 0.5), (0.5, 1.3, 1.1)),
+          "turbo": ((0.0, 0.8, 0.2), (0.2, 1.4, 0.9)), "": ((0.0, 0.2, 0.0), (0.9, 1.25, 0.7))}      # floor and rear; the rest through bulkhead and tunnel
 # Where one stands: dB on every stem. The cabin adds what bulkhead, floor and glass let through.
 MIXES = {"exterior": ("outside", {}), "exhaust": ("outside", {"exhaust": 6.0, "combustion": -9.0, "mechanical": -9.0, "intake": -12.0, "fan": -12.0, "turbo": -8.0, "starter": -8.0, "driveline": -6.0}),
-         "engine_bay": ("outside", {"exhaust": -9.0, "combustion": 3.0, "mechanical": 3.0, "intake": 5.0, "fan": 4.0, "turbo": 4.0, "starter": 3.0, "driveline": -3.0}), "interior": ("cabin", {})}
-CABIN_DB = {"exhaust": ((40, -9), (90, -7), (160, -3), (300, 1), (400, -6), (1000, -17), (2500, -21), (6000, -26), (12000, -32)),
-            "combustion": ((40, -2), (150, 2), (300, 4), (420, -1), (750, -8), (1500, -12), (3000, -16), (6000, -20), (12000, -24)),
-            "mechanical": ((40, -2), (300, 3), (420, -1), (750, -8), (1500, -12), (3000, -16), (6000, -20), (12000, -24)),
-            "intake": ((40, -6), (150, -1), (300, 1), (420, -5), (1000, -14), (3000, -20), (12000, -30)),
-            "fan": ((40, 0), (150, 0), (400, -3), (1000, -13), (3000, -18), (12000, -28)),
-            "turbo": ((40, 0), (500, -6), (1500, -10), (3000, -14), (12000, -22)), "starter": ((40, -3), (300, -5), (1000, -15), (3000, -21), (12000, -32))}
+         "engine_bay": ("outside", {"exhaust": -3.0, "combustion": 3.0, "mechanical": 3.0, "intake": 5.0, "fan": 4.0, "turbo": 4.0, "starter": 3.0, "driveline": -3.0}), "interior": ("cabin", {})}
+CABIN_DB = {"exhaust": ((40, -4), (90, -4), (140, -4), (200, -3.5), (300, -3), (400, -3), (1000, -9), (2500, -14), (6000, -16.5), (12000, -20)),
+            "combustion": ((40, 0), (80, 0), (120, 2), (200, 0), (300, 1), (420, 2), (750, -1.5), (1500, -6), (3000, -8), (6000, -8), (12000, -11)),
+            "mechanical": ((40, 0), (80, 0), (120, 2), (200, 0), (300, 1), (420, 2), (750, -1.5), (1500, -6), (3000, -8), (6000, -8), (12000, -11)),
+            "intake": ((40, -6), (150, -1), (300, 1), (420, -2), (1000, -10), (3000, -13), (6000, -14), (12000, -17)),
+            "fan": ((40, 0), (150, 0), (400, -1), (1000, -9.5), (3000, -13), (6000, -14), (12000, -17)),
+            "turbo": ((40, 0), (500, -3), (1500, -7), (3000, -10.5), (6000, -11.5), (12000, -14)), "starter": ((40, -3), (300, -4), (1000, -10), (3000, -14.5), (6000, -15), (12000, -18)),
+            "lever": ((40, 0), (12000, 0))}
 
 
 @dataclass(frozen=True)
@@ -112,6 +143,10 @@ class Run:
     cold: np.ndarray
     burnt: np.ndarray
     cycles: int = 0                       # engine cycles in a loop; 0: this is no loop
+    rock: np.ndarray | None = None        # moment of the gas on crank and block, against the full torque
+    pinion: np.ndarray | None = None      # speed of the starter, as the crank would turn, and its pull against its stall
+    pull: np.ndarray | None = None
+    fresh: np.ndarray | None = None       # how late the fuel lights: 1 at the first combustion of a start, soon 0; and as far as the boost is behind the fuel
 
     def when(self, deg: float) -> np.ndarray:
         """Samples at which the crank passes `deg` of its 720 degrees, one after the other."""
@@ -201,7 +236,7 @@ def _blows(n, at, who, gain_db, bands, level, ring, same, linger, rng, fixed):
     """Blows on the block. Every band of a blow has its own strength and its own ring; a share `same` of the sound is what this
     cylinder always rings like, the rest is new every time."""
     m = int(0.10 * SR)
-    t, f, near = np.arange(m) / SR, np.maximum(fft.rfftfreq(n, 1 / SR), 1.0), np.maximum(fft.rfftfreq(m, 1 / SR), 1.0)
+    t = np.arange(m) / SR
     gate = lambda f, c: np.cos(np.pi / 2 * np.clip(np.abs(np.log2(f / c)) * 2, 0, 1))              # half an octave either way
     env = np.array([np.exp(-t / _at(ring, c)) * (1 - np.exp(-t / _at(RISE_S, c))) for c in bands])
     tail = np.exp(-t / LINGER_S) * (1 - np.exp(-t / 0.003)) * np.clip((t[-1] - t) / 0.02, 0, 1)
@@ -220,36 +255,47 @@ def _blows(n, at, who, gain_db, bands, level, ring, same, linger, rng, fixed):
     return y
 
 
+def _unlike(k, fixed):
+    """What sets the cylinders apart, in firing order, with little of what comes back every turn: engines are balanced not to beat so slowly."""
+    u = fft.rfft(fixed.standard_normal(k))
+    u[2:3] *= 0.4
+    return fft.irfft(u, k)
+
+
 def _exhaust(e: Diesel, run: Run, b: Burns, rng) -> np.ndarray:
     """The puffs of the cylinders through manifold, turbine, pipe and muffler, and the noise of the gas they stir."""
     fixed, n, k = np.random.default_rng([e.seed, 2]), len(run.turn), len(e.firing_order)
     shortest, full = min(e.header_m.values()), 0.35 * max(k, 4)
     flow = np.zeros(n)
-    late, even = 2.5 * fixed.standard_normal(k), 0.20 * fixed.standard_normal(k)
+    late, even, strong, wide = 2.5 * fixed.standard_normal(k), 0.20 * _unlike(k, fixed), UNLIKE[0] * _unlike(k, fixed), UNLIKE[1] * _unlike(k, fixed)
     for i, deg in enumerate(e.degrees()):
         at, mine = run.when(deg + virtual.EVO_DEG), b.who == i
         ix = at.astype(int) % n
         r, ld = np.maximum(run.rpm[ix], 60.0), run.load[ix]
+        slow = np.sqrt(np.minimum(r / (0.97 * e.idle_rpm), 1.0))                     # below the idle the valve opens slowly on the same pressure: the gas
+        soon = r / slow                                                              # is out before it is open, sooner than the turns would have it
         last = np.searchsorted(b.at[mine], at) - 1                                   # the combustion whose gas comes out; that of the first is the last
         much = b.much[mine][last] if mine.any() else np.zeros(len(at))
-        u = rng.standard_normal((5, len(at)))
+        u, half = rng.standard_normal((6, len(at))), i % 2 * (k == 6)
         extra = e.header_m[e.firing_order[i]] - shortest
-        start = at + (e.header_m[e.firing_order[i]] / (430 + 130 * ld) + (late[i] + 0.8 * u[0]) / 6 / r) * SR
-        soft = 10 ** (6.0 * extra / 20)
-        rise = 9.0 / 6 / r * (1.6 - 0.6 * ld ** 0.5) * SR * soft * np.exp(0.12 * u[1])
-        fall = (0.0007 + 14.0 / 6 / r) * SR * soft ** 0.8 * np.exp(0.08 * u[2])
-        blow = (0.22 + 0.10 * u[3]) * (1 - ld) + 0.05 + 0.90 * ld ** 0.8 * much      # no throttle: every stroke pushes out a full cylinder, with
-        stroke = (0.06 + 0.07 * ld) * (1 + even[i] + 0.10 * u[4])                    # fuel or without; the pressure left in it depends on the fuel
-        hump, wait = 60 / r * 170 / 360 * SR, 45.0 / 6 / r * SR                       # the piston comes up well after the valve has opened
-        for s, g, up, down, h, w, p in zip(start, blow, rise, fall, hump, wait, stroke):
+        start = at + (e.header_m[e.firing_order[i]] / (430 + 130 * ld) + (late[i] + 0.8 * u[0]) / 6 / soon + half * HALVES[0]) * SR
+        soft = 10 ** (6.0 * extra / 20) * (1 + half * HALVES[2]) * np.exp(wide[i])
+        rise = 9.0 / 6 / soon * (1.6 - 0.6 * ld ** 0.5) * SR * soft * np.exp(LOOSE[1] * u[1])
+        fall = (0.0007 + 14.0 / 6 / soon) * SR * soft ** 0.8 * np.exp(LOOSE[2] * u[2])
+        blow = slow * ((0.22 + 0.10 * u[3]) * (1 - ld) + 0.05 + 0.90 * ld ** 0.8 * much * np.exp(LOOSE[0] * u[5]))
+        stroke = slow * (0.06 + 0.07 * ld) * (1 + even[i] + 0.10 * u[4])             # no throttle: a full cylinder with fuel or without, but at another pressure
+        hump, wait = 60 / r * 170 / 360 * SR, 45.0 / 6 / r * SR                      # the piston comes up well after the valve has opened
+        size = (1 - half * HALVES[1]) * np.exp(strong[i])
+        for s, g, up, down, h, w, p in zip(start, size * blow, rise, fall, hump, wait, size * stroke):
             j = int(np.ceil(s))
             t = np.arange(j, j + int(min(max(9 * down, w + h + 1), n))) - s
             np.add.at(flow, (j + np.arange(len(t))) % n, g * (1 - np.exp(-t / up)) ** 2 * np.exp(-t / down) + p * np.sin(np.pi * np.clip((t - w) / h, 0, 1)) ** 2)
     beat, m = flow - _low(flow, 8.0), 512
     x = virtual._steepen(np.concatenate([beat[-m:], beat, beat[:m]]), 1.0e-3 * SR / full)[m:-m]
     gust = np.clip(flow / full, 0, 1.5) * np.exp(np.clip(0.3 * _drift(n, rng, 5.0, 200.0), -0.6, 0.45) - 0.045)
-    eddy = _hiss(n, rng, lambda f: 1 / np.sqrt(1 + (300 / f) ** 2) / np.sqrt(f) / (1 + (f / 2200) ** 2) ** 0.5)
-    x = x + 0.4 * (0.25 + run.load) * (0.4 + np.clip(run.rpm / e.governed_rpm, 0, 1.2)) * gust ** 1.1 * eddy
+    stir = (0.4 + np.clip(run.rpm / e.governed_rpm, 0, 1.2)) * gust ** 1.1
+    for (lo, hi, shut, fuel), steep in ((EDDY, 1), (RUMBLE, 2)):
+        x += stir * (shut + fuel * run.load) * _hiss(n, rng, lambda f: 1 / np.sqrt((1 + (lo / f) ** (2 * steep)) * (1 + (f / hi) ** (2 * steep)) * f))
     return _ring(x, _tailpipe(e.exhaust_m, e.muffler, e.seed))
 
 
@@ -264,7 +310,36 @@ def _tailpipe(exhaust_m: float, muffler: float, seed: int) -> np.ndarray:
     h = virtual._pipe(h, 0.55 + 0.25 * muffler, c, 0.3, 1500.0)
     h = h - virtual._onepole(h, 1300.0)                                              # an open tip sounds by the change of its outflow
     h = virtual.signal.oaconvolve(h, virtual._filter(_at(TAIL_DB, np.maximum(fft.rfftfreq(1 << 14, 1 / SR), 1.0)), 1 << 14))[:len(h)]
-    return _heard(h, (0.0, 0.3, 0.45), (-1.0, 0.45, 0.45), seed, virtual.BODY)
+    return virtual.signal.oaconvolve(_heard(h, (0.0, 0.3, 0.45), (-1.0, 0.45, 0.45), seed, virtual.BODY), _yard(0.0, seed))[:1 << 15]
+
+
+def _dying(x, seconds):
+    """x as it fades away, every frequency in its own time."""
+    m, at = len(x), np.log([s[0] for s in seconds])
+    f, t = np.log(np.maximum(fft.rfftfreq(m, 1 / SR), 1.0)), np.arange(m) / SR
+    return sum(fft.irfft(fft.rfft(x * 10 ** (-3 * t / s)) * np.interp(f, at, one), m) for (_, s), one in zip(seconds, np.eye(len(at))))
+
+
+@lru_cache(maxsize=16)
+def _yard(where: float, seed: int) -> np.ndarray:
+    """The sound itself and what comes back from all around: dense, late and ever duller. The lowest notes stay out of it: they have to meet in phase."""
+    m = 1 << 15
+    f, t = np.maximum(fft.rfftfreq(m, 1 / SR), 1.0), np.arange(m) / SR
+    late = _dying(np.random.default_rng([seed, 14, int(10 * where)]).standard_normal(m) * np.clip((t - 0.008) / 0.02, 0, 1) * np.clip((t[-1] - t) / 0.05, 0, 1), YARD_S)
+    late = fft.irfft(fft.rfft(late) * 10 ** (_at(YARD_DB, f) / 20) / np.sqrt(_at(YARD_S, f) * SR / 13.8), m)
+    late[0] += 1
+    return late
+
+
+def _hollow(spots):
+    """The cabin favours its own pitches when it is driven from there: dB on rfftfreq(1 << 14), as far as they stand out from the octaves around them."""
+    m, size, (upto, most) = 1 << 14, np.array(CABIN_M), HOLLOW
+    f = np.maximum(fft.rfftfreq(m, 1 / SR), 1.0)
+    n = np.stack(np.meshgrid(*(np.arange(int(2 * 1.5 * upto * s / 343) + 1) for s in size)), -1).reshape(-1, 3)
+    shape = lambda p: np.prod(np.cos(np.pi * n * np.asarray(p) / size), -1)
+    hz, how = 171.5 * np.linalg.norm(n / size, axis=1), 2.0 ** (n > 0).sum(1) * shape(EAR) * np.mean([shape(p) for p in spots], 0)
+    h = fft.irfft(sum(g / (c * c - f * f + 2.2j * f / _at(CABIN_S, max(c, 30.0))) for g, c in zip(how, hz)), m)
+    return np.clip(_smooth(h, 1 / 12) - _smooth(h, 1.5), -most, most) * np.clip(np.log2(1.5 * upto / f), 0, 1) * np.clip(f / 60 - 1, 0, 1)      # the lowest leak out
 
 
 def _heard(h, src, mic, seed, body=(), shade=None):
@@ -285,14 +360,16 @@ def _bonnet(where: float, seed: int) -> np.ndarray:
         far = np.linalg.norm(np.subtract((where + dx, 0.0, up), mic)) / 343.0 * SR
         out = out + np.roll(_heard(h, (where + dx, 0.0, up), mic, seed), 200 - int(round(far))) / 7
     fine, broad = (_smooth(out, x) for x in (1 / 12, 1.0))                                            # half of its peaks and holes: what stands still
-    return virtual.signal.oaconvolve(out, virtual._filter(np.clip(0.5 * (broad - fine), -6, 6), len(out)))[:len(out)]      # while the revs move rings
+    flat = np.clip(0.5 * (broad - fine), -6, 6)                                                       # while the revs move rings
+    out = virtual.signal.oaconvolve(out, virtual._filter(flat, len(out)))[:len(out)]
+    return virtual.signal.oaconvolve(out, _yard(where, seed))[:1 << 15]
 
 
 def _smooth(h, octaves):
     """dB of a response, averaged over so many octaves."""
     total, at = np.concatenate([[0.0], np.cumsum(np.abs(fft.rfft(h)) ** 2)]), np.arange(len(h) // 2 + 1)
     lo, hi = np.floor(at / 2 ** (octaves / 2)).astype(int), np.minimum(np.ceil(at * 2 ** (octaves / 2)).astype(int) + 1, len(at))
-    return 10 * np.log10((total[hi] - total[lo]) / (hi - lo))
+    return 10 * np.log10((total[hi] - total[lo]) / (hi - lo) + 1e-30)
 
 
 @lru_cache(maxsize=16)
@@ -304,12 +381,12 @@ def _bonnet_tone(where: float, seed: int) -> np.ndarray:
 
 @lru_cache(maxsize=16)
 def _block(where: float, seed: int) -> np.ndarray:
-    """The same for what the block itself radiates: a dozen of its walls and covers stand out at any speed, by 2 to 5 dB."""
+    """The same for what the block itself radiates: a dozen of its walls and covers stand out at any speed, by 2 to 4 dB."""
     rng, m = np.random.default_rng([seed, 10]), 1 << 14
     f = np.maximum(fft.rfftfreq(m, 1 / SR), 1.0)
     at = np.concatenate([(1080.0, 1650.0), np.geomspace(430.0, 5200.0, 11)]) * np.exp(0.08 * rng.standard_normal(13))
-    db = sum(g / (1 + (q * (f / c - c / f)) ** 2) for c, q, g in zip(at, rng.uniform(10, 25, 13), rng.uniform(2, 5, 13)))
-    return virtual.signal.oaconvolve(_bonnet(where, seed), virtual._filter(db, m))[:m]
+    db = sum(g / (1 + (q * (f / c - c / f)) ** 2) for c, q, g in zip(at, rng.uniform(10, 25, 13), rng.uniform(1.5, 3.5, 13)))
+    return virtual.signal.oaconvolve(_bonnet(where, seed), virtual._filter(db, m))[:1 << 15]
 
 
 def _bands(lo, hi):
@@ -321,6 +398,11 @@ def _spread(k, bands, rng, every, tilt, each):
     return every * rng.standard_normal((k, 1)) + tilt * rng.standard_normal((k, 1)) * np.log2(bands / 1500.0) + each * rng.standard_normal((k, len(bands)))
 
 
+def _linger(e: Diesel, rpm):
+    """Revs held without load are recorded about as tied to the firing as an idle: the sooner the next blow comes, the less is left of the last."""
+    return LINGER[1] + (LINGER[0] - LINGER[1]) * np.minimum(e.idle_rpm / rpm, 1.0) ** 3
+
+
 def _combustion(e: Diesel, run: Run, b: Burns, rng) -> np.ndarray:
     """The fuel that gathered while the charge was not yet alight goes off at once and the block rings: the knock. Lightly loaded and
     cold it waits longer and knocks harder for its size; without fuel only the compression pushes."""
@@ -329,51 +411,57 @@ def _combustion(e: Diesel, run: Run, b: Burns, rng) -> np.ndarray:
     own = _spread(len(e.firing_order), bands, np.random.default_rng([e.seed, 4]), 0.4, 0.5, 1.1)[b.who]
     gain = own + _spread(len(b.at), bands, rng, 0.3, 0.3, 1.7) + 20 * np.log10(np.where(b.much > 0.05, np.maximum(b.much, 0.2), 1.0))[:, None]
     gain = gain + b.cold[:, None] * (4.5 + 1.0 * np.log2(bands / 1500.0))
-    gain = gain - less[:, None] * (14.0 + 5.0 * np.maximum(np.log2(bands / 300.0), 0))
+    slow = np.minimum(b.rpm / (0.97 * e.idle_rpm), 1.0)
+    gain = gain - less[:, None] * (14.0 + 5.0 * np.maximum(np.log2(bands / 300.0), 0) - 20 * np.log10(0.2 + 0.8 * slow[:, None]))
+    if run.fresh is not None:
+        gain = gain + ((1 - less) * run.fresh[b.at.astype(int) % n])[:, None] * (FRESH_DB[0] + FRESH_DB[1] * np.log2(bands / 1500.0))
     lag = 6.0 + 3.0 * np.exp(-b.load / 0.2) + 3.0 * b.cold                           # degrees past the top
     early = 25e-6 + 110e-6 * np.exp(-b.load / 0.15) * (1 - less) + 100e-6 * b.cold   # s; the less fuel, the less alike the waits
     at = b.at + (lag / 6 / b.rpm + early * rng.standard_normal(len(b.at))) * SR
-    linger = np.interp(b.load, (IDLE_LOAD, 1.0), LINGER) + LINGER_SLOW * np.clip((b.load - IDLE_LOAD) / 0.5, 0, 1) * np.clip((1700 - b.rpm) / 900, 0, 1)
-    y = _blows(n, at, b.who, gain, bands, KNOCK_DB, KNOCK_S, KNOCK_SAME, linger, rng, fixed)
-    return _ring(y * (0.2 + 0.8 * run.alive(e)), _block(2.9, e.seed))
+    y = _blows(n, at, b.who, gain, bands, KNOCK_DB, KNOCK_S, KNOCK_SAME, _linger(e, b.rpm), rng, fixed)
+    return _ring(y, _block(WALLS[0]["combustion"], e.seed))
 
 
 def _mechanical(e: Diesel, run: Run, b: Burns, rng) -> np.ndarray:
-    """Valves on their seats, the strokes of the injection pump, needles, gears under a load that comes and goes, belts and bearings."""
-    fixed, bands, n = np.random.default_rng([e.seed, 6]), _bands(250.0, 11500.0), len(run.turn)
+    """The strokes of the injection pump, needles, valves on their seats, gears under a load that comes and goes, belts and bearings."""
+    fixed, bands, n = np.random.default_rng([e.seed, 6]), _bands(90.0, 11500.0), len(run.turn)
     k, at, who, lvl = len(e.firing_order), [], [], []
-    events = ((-14.0, -1.0, 1), (4.0, -4.0, 1), (370.0, -4.0, 1), (585.0, -3.0, 1), (35.0, -3.0, 7), (58.0, -2.0, 7), (80.0, -3.0, 7))
-    for j, (deg, db, loose) in enumerate(events):                                    # pump, needle, valves; gears that lift and fall back between two combustions
+    for j, (deg, db) in enumerate(TICKS):
         for i, d in enumerate(e.degrees()):
             t = run.when(d + deg + 1.5 * fixed.standard_normal())
-            at.append(t + (0.8 * loose / 6 / np.maximum(run.rpm[t.astype(int) % n], 60.0) + 80e-6) * SR * rng.standard_normal(len(t)))
+            now = t.astype(int) % n
+            at.append(t + 1.13 / 6 / np.maximum(run.rpm[now], 60.0) * SR * rng.standard_normal(len(t)))
             who.append(np.full(len(t), j * k + i))
-            lvl.append(db + 1.5 * fixed.standard_normal() - (loose > 1) * 24 * np.log10(np.maximum(run.rpm[t.astype(int) % n] / e.idle_rpm, 1.0)))
+            lvl.append(db + TICK_OWN * fixed.standard_normal() - (j < 2) * DRY_DB * (1 - np.clip(run.load[now] / IDLE_LOAD, 0, 1)))
     at, who, lvl = (np.concatenate(v) for v in (at, who, lvl))
-    y = 0.02 * np.sqrt(e.idle_rpm * 3 / np.maximum(run.rpm, e.idle_rpm)) * _blows(n, at, who, lvl[:, None] + _spread(len(at), bands, rng, 2.5, 0.8, 1.0),
-                                                                                bands, TICK_DB, TICK_S, TICK_SAME, LINGER[0], rng, fixed)
+    y = _blows(n, at, who, lvl[:, None] + _spread(len(at), bands, rng, TICK_LOOSE, 0.8, 1.0), bands, TICK_DB, TICK_S, TICK_SAME, _linger(e, np.maximum(run.rpm[at.astype(int) % n], 60.0)), rng, fixed)
+    y *= 0.02 * np.sqrt(e.idle_rpm * 3 / np.maximum(run.rpm, e.idle_rpm))
     beat = 0.5 + 0.5 * np.cos(2 * np.pi * run.spin(k / 2) - 0.6)
     turn = 2 * np.pi * run.spin(e.gear_teeth)
     whine = sum(a * np.cos(h * turn + 0.5 * h * _drift(n, rng, 0.5, 12.0) + h) for h, a in ((1, 1.0), (2, 0.6), (3, 0.35)))
-    rumble = _hiss(n, rng, lambda f: 1 / np.sqrt(1 + (500 / f) ** 2) / (1 + (f / 4000) ** 2))
-    y = y + 0.026 * rumble * (0.8 + 0.4 * beat) + 0.002 * whine * (0.4 + 1.2 * beat)
-    return _ring(y * run.alive(e), _block(3.1, e.seed))
+    rumble = _hiss(n, rng, lambda f: 1 / np.sqrt(1 + (150 / f) ** 2) / np.sqrt(1 + 500 / f) / (1 + (f / 4000) ** 2))
+    y = y + GRIND * rumble * (0.8 + 0.4 * beat) + WHINE * whine * (0.4 + 1.2 * beat)
+    return _ring(y * run.alive(e), _block(WALLS[0]["mechanical"], e.seed))
 
 
 def _intake(e: Diesel, run: Run, b: Burns, rng) -> np.ndarray:
     """Every inlet stroke pulls on the pipe to the air box: a hollow drone, and the rush of the compressor's air over it."""
     fixed, n = np.random.default_rng([e.seed, 7]), len(run.turn)
-    own, draw = 1 + 0.004 * fixed.standard_normal(len(e.firing_order)), np.zeros(n)
+    k, draw = len(e.firing_order), np.zeros(n)
+    own, wave = 1 + 0.004 * fixed.standard_normal(k), GULP[0] * np.exp(GULP[1] * _unlike(k, fixed))
     for i, deg in enumerate(e.degrees()):
-        for s in run.when(deg + 365.0):
+        for s in run.when(deg + 350.0):
             h = 60 / max(run.rpm[int(s) % n], 60.0) * 195 / 360 * SR
             t = np.arange(int(np.ceil(s)), int(np.ceil(s)) + int(min(h, n)))
             np.add.at(draw, t % n, own[i] * (1 + 0.005 * rng.standard_normal()) * np.sin(np.pi * np.clip((t - s) / h, 0, 1)) ** 1.5)
+            back = s + h + (e.firing_order[i] - 1) / k * GULP[3] * SR
+            t = np.arange(int(np.ceil(back)), int(np.ceil(back)) + int(min(0.3 * h, n)))
+            np.add.at(draw, t % n, wave[i] * np.exp(GULP[2] * rng.standard_normal()) * np.sin(np.pi * np.clip((t - back) / (0.3 * h), 0, 1)) ** 2)
     f = fft.rfftfreq(n, 1 / SR) + 1e-3
     box = 1 / (1 + 1j * f / 260.0) + sum(g / (1 + 1j * q * (f / f0 - f0 / f)) for f0, q, g in ((74.0, 3.0, 0.5), (190.0, 5.0, 0.5), (330.0, 6.0, 0.35), (520.0, 6.0, 0.2)))
     drone = fft.irfft(fft.rfft(draw) * box * (f > 15), n)
-    pull = np.clip(draw / (0.2 * len(e.firing_order)), 0.2, 3)
-    rush = _hiss(n, rng, lambda f: np.exp(-0.5 * (np.log2(f / 900.0) / 1.3) ** 2)) * pull ** 0.7 * (1 + 0.12 * _drift(n, rng, 1.0, 20.0))
+    pull = np.clip(draw / (0.2 * k), 0.2, 3)
+    rush = _hiss(n, rng, lambda f: np.exp(-0.5 * (np.log2(f / 900.0) / 1.3) ** 2) + DRAUGHT / np.sqrt(1 + (90 / f) ** 4) / np.sqrt(1 + (f / 200) ** 2)) * pull ** 0.7 * (1 + 0.12 * _drift(n, rng, 1.0, 20.0))
     return _ring((drone + (0.04 + 0.10 * run.load) * rush) * run.alive(e), _bonnet(3.3, e.seed))
 
 
@@ -410,9 +498,18 @@ def steady(e: Diesel, rpm: float, load: float, index: int, cold: float = 0.0, se
     return Run(2.0 * cycles * np.arange(n) / n + exact / 60 * hunt(True), exact * (1 + hunt(False)), np.full(n, float(load)), np.full(n, float(cold)), np.ones(n), cycles)
 
 
+def _balanced(e: Diesel, run: Run, x) -> np.ndarray:
+    """A loop with little of what comes back once a turn, but for engines that fire like that."""
+    if not run.cycles:
+        return x
+    once, spec = 2 * run.cycles, fft.rfft(x)
+    spec[once - 2:once + 3] *= max(ONCE, abs(np.mean(np.exp(1j * np.pi * np.array(e.degrees()) / 180))))
+    return fft.irfft(spec, len(x))
+
+
 def raw(e: Diesel, run: Run, index: int) -> dict:
     b = _burns(e, run, np.random.default_rng([e.seed, index, 12]))
-    return {s: SOURCES[s](e, run, b, np.random.default_rng([e.seed, index, 13 + i])) for i, s in enumerate(STEMS)}
+    return {s: _balanced(e, run, SOURCES[s](e, run, b, np.random.default_rng([e.seed, index, 13 + i]))) for i, s in enumerate(STEMS)}
 
 
 def _target(e: Diesel, stem: str, rpm, load):
@@ -477,19 +574,21 @@ def spool(e: Diesel, krpm: float, index: int) -> tuple:
 # ------------------------------------------------------------------------------------------------ start, stop, revs
 
 def _torques(e: Diesel) -> tuple:
-    """(Nm of the compressed air of all cylinders over 720 degrees, Nm of one full combustion over the degrees after its top)"""
+    """(Nm of the compressed air of all cylinders over 720 degrees, what is added to it when they turn so slowly that each leaks in its own way,
+    Nm of one full combustion over the degrees after its top)"""
     k = len(e.firing_order)
     vol = e.displacement_l / 1000 / k
     a = np.radians(np.arange(-180, 180))
     v = vol / (e.compression - 1) + vol / 2 * (1 - np.cos(a) + np.sin(a) ** 2 / 6.6)
     lever = vol / 2 * (np.sin(a) + np.sin(2 * a) / 6.6)
     squeeze = 1e5 * ((v[0] / v) ** 1.32 - 1) * lever * np.where(a > 0, 0.90, 1.0)     # some of it leaks and cools away
-    gas = np.zeros(720)
-    for d in e.degrees():
+    gas, leaks = np.zeros(720), np.zeros(720)
+    for d, much in zip(e.degrees(), np.random.default_rng([e.seed, 12]).uniform(*TIGHT, k)):
         np.add.at(gas, (np.arange(-180, 180) + round(d)) % 720, squeeze)
+        np.add.at(leaks, (np.arange(-180, 180) + round(d)) % 720, (much - 1) * squeeze)
     t = np.arange(140)
     burn = t / 22 * np.exp(1 - t / 22) * np.clip((140 - t) / 20, 0, 1)
-    return gas, burn / (burn.sum() * np.pi / 180) * 4 * np.pi / k * e.torque_nm * 1.2
+    return gas, leaks, burn / (burn.sum() * np.pi / 180) * 4 * np.pi / k * e.torque_nm * 1.2
 
 
 @dataclass
@@ -507,7 +606,7 @@ def _crank(e: Diesel, story: Story, rng) -> tuple:
     """(run, speed of the starter, its pull, moment of the first good combustion, shaft speed of the turbo). The crank is pushed by the
     combustions and the starter, held back by friction and by the compressions, and led by the governor of the injection pump."""
     dt, k = 1 / 4000, len(e.firing_order)
-    gas, burn = (t.tolist() for t in _torques(e))
+    gas, leaks, burn = (t.tolist() for t in _torques(e))
     deg = [float(d) for d in e.degrees()]
     full, to_rpm = e.torque_nm * 1.2, 60 / (2 * np.pi) / e.inertia
     hold = max(IDLE_LOAD * full + float(np.mean(gas)), 0.3 * IDLE_LOAD * full)       # friction: what idle fuel leaves after the leaks of the compressions
@@ -516,9 +615,11 @@ def _crank(e: Diesel, story: Story, rng) -> tuple:
     w = 0.0 if story.key is not None else e.idle_rpm
     rest = next(i for i in range(200, 720) if gas[i] > 0 >= gas[i + 1])              # where the compressed air leaves a standing crank
     turn, load, more, air, top = 720.0 + rest, IDLE_LOAD if story.key is None else 0.0, 0.0, 1.0, float(boost_krpm(e, max(w, 1.0), IDLE_LOAD))
-    stall = max(430.0, 8.0 * hold, -1.25 * min(gas))                                 # Nm of the starter: a larger engine has a larger one
-    push, caught, log = [1.0] * k, None if story.key is not None else 0.0, np.zeros((steps, 6))
-    last, glow = turn, 0.0
+    need = hold - min(g + l for g, l in zip(gas, leaks))                             # over the tightest cylinder; the lighter the flywheel, the less it helps
+    stall = max(430.0, 8.0 * hold, 1.13 * need * min(max(need / e.inertia / 800, 1.0), 1.15))        # Nm of the starter in the warm: a larger engine has a larger one
+    motor, grip, m = STARTER_J * e.inertia, min(max(10.0 * e.inertia, stall / 30), 100.0 * e.inertia), 0.0                    # its armature is heavy through the gears; Nm per rpm of its clutch
+    push, caught, log = [1.0] * k, None if story.key is not None else 0.0, np.zeros((steps, 10))
+    last, glow, behind = turn, 0.0, 0.0
     wander = 1 + 0.005 * _drift(steps, np.random.default_rng([e.seed, 77, steps]), 0.3 * SR * dt, 5.0 * SR * dt)      # the governor hunts
     for j in range(steps):
         now = j * dt
@@ -539,7 +640,8 @@ def _crank(e: Diesel, story: Story, rng) -> tuple:
                 push[i] = good
         last = turn
         phase = turn % 720
-        torque = gas[int(phase)] * air
+        x = abs(w) / e.idle_rpm
+        torque = (gas[int(phase)] + leaks[int(phase)] * min(max((0.9 - x) / 0.6, 0.0), 1.0)) * air
         if fed or load > 0.004:
             newest = 120.0
             for i in range(k):
@@ -548,14 +650,15 @@ def _crank(e: Diesel, story: Story, rng) -> tuple:
                     torque += burn[int(q)] * load * push[i]
                 if q < newest:
                     newest, strength = q, push[i]
-        x = abs(w) / e.idle_rpm
-        drag = hold * (0.6 + 0.4 * x if now < story.cut else max(1.9 * x - 0.2, 0.4)) * (1 + 0.6 * cold)      # switched off, it also pumps against a shut intake
+        drag = hold * (0.6 + 0.4 * x if now < story.cut else max(1.9 * x - 0.2, 1.0 - 1.5 * x)) * (1 + 0.6 * cold)      # switched off, it also pumps against a shut intake
         pedal = max([p * min((now - a) / 0.35, 1.0) for a, b, p in story.pedal if a < now < b] or [0.0])       # the foot goes down in a third of a second
         on = story.key is not None and story.key <= now and (caught is None or since < 0.28)
-        pull = 0.0
-        if on and w < 230.0:
-            pull = stall * (1 - 0.10 * cold) * (1 - max(w, 0) / 230.0) * min((now - story.key) / 0.05, 1.0)
+        pull = min(max(grip * (m - w), 0.0), 2.0 * stall) if m > 0 else 0.0                          # it only pushes: thrown over a top the crank runs ahead of it
+        spun = stall * (1 - 0.10 * cold) * (1 - m / STARTER_FREE) * min((now - story.key) / 0.02, 1.0) if on else -0.12 * stall * (m > 0)
+        m = max(m + dt * 60 / (2 * np.pi) / motor * (spun - pull), 0.0)
         w += dt * to_rpm * (torque + pull - np.sign(w) * drag * min(abs(w) / 6.0, 1.0))
+        if now > story.cut and abs(w) < 6.0 and abs(torque) < drag:                  # it sticks where its friction holds it
+            w = 0.0
         turn += 6 * w * dt
         goal = wander[j] * (want0 if pedal == 0 else want0 + pedal * (e.governed_rpm * 1.02 - want0))
         more = min(max(more + dt * 3.0 * IDLE_LOAD * (goal - w) / want0, -0.05), 0.15) if pedal == 0 and since > 0 and w < 1.15 * want0 else 0.9 * more
@@ -564,44 +667,63 @@ def _crank(e: Diesel, story: Story, rng) -> tuple:
         if story.key is not None and since >= 0:                                      # the pump gives extra until it runs and a while after, so it runs over
             ask = 0.8 if since < 0.35 + 0.15 * story.cold and w < 1.12 * want0 else max(ask, 0.30 * np.exp(-since / 0.4))
         load = load + dt / 0.02 * ((ask if fed else 0.0) - load)
-        air = air + dt / 0.25 * (0.35 - air) if now >= story.cut else 1.0            # the shutter in the intake closes: less to compress, less shake
+        if now >= story.cut:                                                         # the shutter in the intake closes: less to compress, less shake; and
+            air += dt / 0.30 * ((0.60 if abs(w) > 30 else 0.0) - air)                # a standing cylinder leaks empty
         there = float(boost_krpm(e, max(w, 1.0), max(load, 0.0)))
         top += dt * (there - top) / (0.9 if there > top else 1.8)
         glow = max(load, glow * (1 - dt / 0.17)) if now < story.cut else max(load, 0.0)      # what is hot and under pressure sounds on when the foot is off
-        log[j] = w, turn / 360, glow, cold, strength if glow > 0.004 else 0.0, top
+        behind = max(1 - top / there, behind * (1 - dt / 0.17))
+        new = behind if story.key is None else np.exp(-since / FRESH_S) if since >= 0 else 0.0
+        log[j] = w, turn / 360, glow, cold, strength if glow > 0.004 else 0.0, top, torque / e.torque_nm, m, pull / stall, new
     if caught is None:
         raise ManifestError("diesel.yaml: the engine does not start; check torque_nm, inertia, compression and displacement_l against each other")
     at, to = np.arange(steps) * dt * SR, np.arange(int(story.seconds * SR))
     v = [np.interp(to, at, c) for c in log.T]
-    return Run(v[1], np.maximum(v[0], 0.0), v[2], v[3], v[4]), caught, v[5]
+    return Run(v[1], np.abs(v[0]), v[2], v[3], v[4], 0, *v[6:]), caught, v[5]
 
 
 def _starter(e: Diesel, run: Run, key: float, fires: float, rng) -> np.ndarray:
-    """A relay, the pinion thrown into the ring gear, then the motor: noise more than tone, choked by every compression and off again after it."""
+    """A relay, the pinion thrown into the ring gear, then gears that howl while the motor hauls the crank up against a compression, slowed by it,
+    and fall silent as the crank springs over the top and runs ahead: the freed motor spins up until it catches the crank again."""
     n, t = len(run.turn), np.arange(len(run.turn)) / SR
-    tops = np.sort(np.concatenate([run.when(d) for d in e.degrees()]))
-    count = np.interp(np.arange(n), tops, np.arange(len(tops)), left=0.0, right=len(tops) - 1.0)
-    phase, turning = count % 1.0, np.clip(run.rpm / 120.0, 0, 1) ** 0.5
-    tone = lambda lo, hi: lambda f: 10 ** (_at(STARTER_TONE, f) / 20) / np.sqrt(f) / np.sqrt(1 + (lo / f) ** 8) / np.sqrt(1 + (f / hi) ** 8)
-    whole, y = np.sqrt(np.sum(tone(1.0, 1e6)(np.maximum(fft.rfftfreq(n, 1 / SR), 1.0)) ** 2)), np.zeros(n)
-    for (lo, hi), left in zip(((1.0, 800.0), (800.0, 2500.0), (2500.0, 1e6)), SQUEEZED_DB):
-        part = np.sqrt(np.sum(tone(lo, hi)(np.maximum(fft.rfftfreq(n, 1 / SR), 1.0)) ** 2)) / whole
-        db = np.interp(phase, np.arange(11) / 10, left + left[:1]) + np.interp(count, np.arange(len(tops)), 2.0 * rng.standard_normal(len(tops)))
-        y += part * 10 ** (db / 20) * _hiss(n, rng, tone(lo, hi))
-    squeeze = 10 ** (np.interp(phase, np.arange(11) / 10, SQUEEZED_DB[1] + SQUEEZED_DB[1][:1]) / 20)
-    turning_at = run.rpm[int((key + 0.3 * (fires - key)) * SR):int(fires * SR)].mean()
-    own = np.cumsum(np.where(t < fires, run.rpm, np.minimum(run.rpm, 1.3 * turning_at))) / 60 / SR        # the pinion runs free once the engine overtakes it
-    for teeth, g in ((118, 0.10), (352, 0.13), (828, 0.11)):                         # ring gear, reduction gear, armature
-        a = 2 * np.pi * teeth * own + 0.8 * _drift(n, rng, 3.0, 60.0)
-        y += g * squeeze * np.cos(a) * np.exp(0.4 * _drift(n, rng, 2.0, 30.0))
-    y *= turning * (t >= key) * np.exp(-np.maximum(t - fires - 0.25, 0) / 0.03)
+    spin, turning = np.cumsum(run.pinion) / 60 / SR, np.clip(run.pinion / STARTER_FREE, 0, 1.2)
+    hauls = np.maximum(_low(np.clip(run.pull / STARTER_PULL, 0, 1.5), 60.0), 0.0) * turning ** 0.7
+    tone = lambda f: 10 ** (_at(STARTER_TONE, f) / 20)
+    band = lambda lo, hi: lambda f: tone(f) / np.sqrt(f) / np.sqrt(1 + (lo / f) ** 8) / np.sqrt(1 + (f / hi) ** 8)
+    size = lambda shape: np.sqrt(np.sum(shape(np.maximum(fft.rfftfreq(n, 1 / SR), 1.0)) ** 2))
+    whole, y = size(band(1.0, 1e6)), np.zeros(n)
+    beat = np.cos(2 * np.pi * STARTER_TEETH[0] * spin)
+    wobble = STARTER_WOBBLE * np.sin(2 * np.pi * STARTER_TEETH[0] / 11 * spin)       # no pinion of 11 teeth runs true
+    for (lo, hi), free in zip(((1.0, 350.0), (350.0, 2500.0), (2500.0, 1e6)), STARTER_FREE_DB):
+        loud = hauls + 10 ** (free / 20) * turning
+        y += 0.7 * size(band(lo, hi)) / whole * loud * _hiss(n, rng, band(lo, hi)) * (1 + 0.35 * beat) * np.exp(0.25 * _drift(n, rng, 4.0, 90.0))
+    for teeth, g in zip(STARTER_TEETH, STARTER_WHINE):                               # pinion on ring gear, reduction gear, armature: with overtones, coloured by where they are
+        for h in range(1, 7):
+            hz = teeth * h * run.pinion / 60
+            if hz.max() < 9000:
+                loud = hauls + 10 ** ((STARTER_FREE_DB[1 + (teeth * h > 700)] - 5) / 20) * turning
+                level = g * h ** -0.5 * loud * tone(np.maximum(hz, 60.0)) * np.exp(0.5 * _drift(n, rng, 3.0, 40.0))
+                y += level * np.cos(2 * np.pi * teeth * h * spin + h * wobble + 0.25 * _drift(n, rng, 3.0, 40.0) + 2 * np.pi * rng.random())
+    y *= (t >= key) * np.exp(-np.maximum(t - fires - 0.28, 0) / 0.04)
     def knock(at, gain, shape, ring):
         i, m = int(at * SR), int(8 * ring * SR)
-        y[i:i + m] += gain * _hiss(m, rng, shape) * np.exp(-np.arange(m) / (ring * SR)) * (1 - np.exp(-np.arange(m) / (0.0008 * SR)))
+        y[i:i + m] += gain * _hiss(m, rng, shape) * np.exp(-np.arange(m) / (ring * SR)) * (1 - np.exp(-np.arange(m) / (0.0004 * SR)))
     knock(key - 0.12, 0.10, lambda f: 1 / (1 + (1500 / f) ** 2) / np.sqrt(f), 0.005)
-    knock(key, 2.6, tone(1.0, 1e6), 0.012)
-    knock(key + 0.030, 1.3, tone(1.0, 500.0), 0.020)
-    return _ring(y, _bonnet(2.6, e.seed))
+    for at, gain, ring in ((0.0, 0.6, 0.008), (0.013, 0.9, 0.016), (0.038, 0.6, 0.012), (0.055, 0.35, 0.016)):       # plunger, pinion against the ring gear, into it, the lever's rebound
+        knock(key + at, gain, lambda f: 10 ** (_at(CLUNK_TONE, f) / 20) / np.sqrt(f), ring)
+    t = np.arange(SR // 6) / SR                                                      # the housing of clutch and gearbox takes it up and rings on
+    housing = _hiss(len(t), np.random.default_rng([e.seed, 32]), lambda f: 1 / np.sqrt(1 + (250 / f) ** 4) / (1 + (f / 3500) ** 2)) * np.exp(-t / HOUSING_S)
+    return _ring(y + 10 ** (HOUSING_DB / 20) * _ring(y, housing) / np.sqrt(HOUSING_S * SR / 2), _bonnet(2.6, e.seed))
+
+
+def _shake(e: Diesel, run: Run) -> np.ndarray:
+    """The block rocks in its rubbers under the moment of the gas: far above their resonance while it idles, through it whenever it starts or dies.
+    Frame, floor and tin take the push up, and the rubbers' stops make it hard."""
+    n, f = len(run.turn), fft.rfftfreq(len(run.turn), 1 / SR) + 1e-3
+    under = np.clip((1 - _low(run.rpm, 8.0) / e.idle_rpm) / 0.25, 0, 1)               # what is left of it at idle is in the loops
+    rocks = fft.irfft(fft.rfft(run.rock * under) / (1 - (f / MOUNT_HZ) ** 2 + 1j * f / MOUNT_HZ / MOUNT_Q), n)
+    push = rocks + 1.5 * np.sign(rocks) * np.maximum(np.abs(rocks) - 0.5, 0)
+    return fft.irfft(fft.rfft(push) * sum(g / (1 + 1j * q * (f / hz - hz / f)) for hz, q, g in FRAME), n)
 
 
 LEAD = 0.75                   # seconds rendered before a sample begins: the tail of its end comes round the circle there
@@ -628,6 +750,7 @@ def tell(e: Diesel, name: str, gains: dict) -> tuple:
     cut = int(LEAD * SR)
     calm = lambda v: _low(v, 12.0)
     stems = {s: y * _gain(gains, s, np.maximum(calm(run.rpm), 1.0), np.clip(calm(run.load), 0, 1)) for s, y in raw(e, run, index).items()}
+    stems["mechanical"] = stems["mechanical"] + 10 ** ((SHAKE_DB + e.balance.get("mechanical", 0.0)) / 20) * _shake(e, run)
     turns = np.cumsum(krpm) * 1000 / 60 / SR
     stems["turbo"] = _turbo(e, turns, krpm, np.random.default_rng([e.seed, index, 30])) * gains["turbo"]
     if story.key is not None:
@@ -650,6 +773,7 @@ def change(e: Diesel, variant: int, view: str) -> np.ndarray:
         y[i:i + len(part)] += lvl * 10 ** (0.1 * np.clip(rng.standard_normal(), -1.5, 1.5)) * part[:n - i] / np.abs(part).max()
     f0, i = rng.uniform(48, 60), int(ms[2] * 1e-3 * SR)
     y[i:] += (0.5 * np.sin(2 * np.pi * f0 * t) * np.exp(-t / 0.05) * (1 - np.exp(-t / 0.006)))[:n - i]
+    y = virtual.signal.oaconvolve(y, _seat("lever", e.seed) if view == "cabin" else _yard(1.5, e.seed))[:n]
     y[-SR // 5:] *= np.cos(np.linspace(0, np.pi / 2, SR // 5)) ** 2
     return y
 
@@ -694,10 +818,33 @@ def load(folder: Path) -> Diesel:
     return replace(e, fan_blades=int(e.fan_blades), gear_teeth=int(e.gear_teeth), turbo_blades=int(e.turbo_blades), seed=int(e.seed))
 
 
+@lru_cache(maxsize=16)
+def _seat(stem: str, seed: int) -> np.ndarray:
+    """From the steel a stem comes in by to the driver's ear: straight, off the glass and the roof, then from everywhere at once. The lowest
+    notes only take the pitches of the hollow, and stay in phase from loop to loop."""
+    m, rng, size, ear = 1 << 14, np.random.default_rng([seed, 50, list(CABIN_DB).index(stem)]), np.array(CABIN_M), np.array(EAR)
+    f, t = np.maximum(fft.rfftfreq(m, 1 / SR), 1.0), np.arange(m) / SR
+    spots, h, mixed = rng.uniform(*WAY_IN.get(stem, WAY_IN[""]), (12, 3)), np.zeros(m), 0.018
+    n = np.stack(np.meshgrid(*(np.arange(-k, k + 1) for k in np.ceil(343 * mixed / 2 / size).astype(int)), *3 * [(1, -1)]), -1).reshape(-1, 6)
+    for p in spots:
+        away = np.linalg.norm(2 * n[:, :3] * size + n[:, 3:] * p + 0.05 * np.abs(n[:, :3]) * rng.standard_normal((len(n), 3)) - ear, axis=1)
+        away = away[away < 343 * mixed]
+        h += _pulses(m, away / 343 * SR, 1 / away) / len(spots)
+    h += rng.standard_normal(m) * np.sqrt(4 * np.pi * 343 / np.prod(size) / SR / len(spots)) * (t >= mixed) * np.clip((t[-1] - 0.02 - t) / 0.05, 0, 1)
+    h = _dying(np.roll(h, -int(np.linalg.norm(spots - ear, axis=1).min() / 343 * SR)), CABIN_S)
+    h[0] += np.sqrt(np.sum(h ** 2))                                                  # what comes straight is as strong as all that comes round: recorded, the click of a lever leaves
+    fine, broad = (_smooth(h, x) for x in (1 / 48, 1.0))                             # 8 dB less after 10 ms, 11 after 20, 22 after 40
+    walls = _block(WALLS[0][stem], seed) if stem in WALLS[0] else np.eye(1, 2 * m)[0]
+    walls = (_smooth(walls, 1 / 24) - _smooth(walls, 1.0))[::2]
+    h = virtual.signal.oaconvolve(h, virtual._filter(-broad + np.clip(0.8 * (broad - fine), -9, 9) - WALLS[1] * walls, m))[:m]
+    low = 1 - 1 / (1 - 1.4j * 300 / f - (300 / f) ** 2)
+    h = fft.irfft(fft.rfft(h) * (1 - low) + low, m)
+    return virtual.signal.oaconvolve(h, virtual._filter(_at(CABIN_DB[stem], f) + _hollow(spots), m))[:m]
+
+
 def _cabin(e: Diesel, stem: str, y: np.ndarray) -> np.ndarray:
     """A stem as it gets through bulkhead, floor and glass into the cabin."""
-    m = 1 << 14
-    return _inside(_ring(y, virtual._filter(_at(CABIN_DB[stem], np.maximum(fft.rfftfreq(m, 1 / SR), 1.0)), m)), np.random.default_rng([e.seed, 50, list(CABIN_DB).index(stem)]), "interior")
+    return _ring(y, _seat(stem, e.seed))
 
 
 def _weight(position: str, stem: str) -> float:
@@ -718,15 +865,25 @@ def _render_loop(job) -> dict:
 
 
 def _in_step(e: Diesel, loops: list) -> None:
-    """The firing order of neighbouring loops comes at the same moment of the cycle, so none cancels the other half way: the exhaust is turned to it."""
-    refs, before = {}, None
+    """The firing order of neighbouring loops comes at the same moment of the cycle, so none cancels the other half way: the exhaust is turned to it.
+    The strokes of the intake have the same pitch; they keep to the exhaust as they do at idle, or they would swallow it at some speeds."""
+    refs, before, k, apart = {}, None, len(e.firing_order), None
     for m in sorted(loops, key=lambda m: (m["load"] == "off", m["rpm"])):
-        near = refs[min(refs, key=lambda r: abs(np.log(r / m["rpm"])))] if m["load"] == "off" else before
+        aside = m["load"] == "off" or m["name"] == "idle_cold"                       # no step on the way up: it goes by the one nearest to it
+        near = refs[min(refs, key=lambda r: abs(np.log(r / m["rpm"])))] if aside else before
+        puffs, draw, turn = m["outside"]["exhaust"], m["outside"]["intake"], 0.0
         if near is not None:
-            y = pipeline.in_phase(near, m["outside"]["exhaust"], m["cycles"], 0.0 if m["load"] == "off" else pipeline.PHASE_REACH)
-            m["outside"]["exhaust"], m["cabin"]["exhaust"] = y, _cabin(e, "exhaust", y)
-        if m["load"] != "off":
-            before = refs[m["rpm"]] = pipeline.cycle_harmonics(m["outside"]["exhaust"], m["cycles"])
+            puffs = pipeline.in_phase(near[0], puffs, m["cycles"], 0.0 if aside else pipeline.PHASE_REACH)
+            turn = pipeline.phase_offset_cycles(near[1], pipeline.cycle_harmonics(draw, m["cycles"]))        # to the same cylinder, where they fire unevenly
+        x, y = (pipeline.cycle_harmonics(s, m["cycles"], k)[-1] for s in (puffs, draw))
+        ahead = np.angle(x * np.conj(y)) + 2 * np.pi * k * turn
+        apart = np.clip(ahead, -INTAKE_REACH, INTAKE_REACH) if apart is None else apart
+        turn -= np.angle(np.exp(1j * (ahead - apart))) / (2 * np.pi * k)
+        draw = np.roll(draw, int(round(turn / m["cycles"] * len(draw))))
+        if not aside:
+            before = refs[m["rpm"]] = [pipeline.cycle_harmonics(s, m["cycles"]) for s in (puffs, draw)]
+        for s, y in (("exhaust", puffs), ("intake", draw)):
+            m["outside"][s], m["cabin"][s] = y, _cabin(e, s, y)
 
 
 def _render_spool(job) -> dict:
@@ -767,7 +924,7 @@ def _turned_down(loops: list, view: str) -> tuple:
 
 
 def build(folder: Path) -> list:
-    """Loops as mixes and stems, the turbo on a ladder of its own, one-shots, pack.json and the zips, all in out/."""
+    """Loops as mixes and stems, the turbo on a ladder of its own, one-shots, pack.json, a page to play them all and the zips, in out/."""
     folder, e = Path(folder), load(folder)
     states = [("idle", e.idle_rpm, IDLE_LOAD, 0.0), ("idle_cold", e.cold_idle_rpm or 1.25 * e.idle_rpm, 1.2 * IDLE_LOAD, COLD)]
     states += [(f"on_{round(r):05d}", r, 1.0, 0.0) for r in e.rpms]
@@ -799,8 +956,9 @@ def build(folder: Path) -> list:
     def put(path: str, y: np.ndarray) -> dict:
         peak = max(float(np.abs(y).max()), 1e-9)
         file = f"{path}.wav"
-        jobs.append((out / file, y / peak * PEAK))
-        return {"file": file, "volume": round(peak / PEAK, 6)}
+        row = {"file": file, "volume": peak / PEAK}
+        jobs.append((out / file, y / peak * PEAK, row))
+        return row
 
     def both(name: str, stems: dict, db: dict, under: str = "") -> dict:
         stems = {v: {s: y * 10 ** (db[v] / 20) for s, y in stems[v].items()} for v in ("outside", "cabin")}
@@ -830,6 +988,7 @@ def build(folder: Path) -> list:
         n, row = len(m["rpm"]), {"name": name, "seconds": round(len(m["rpm"]) / SR, 3)}
         fade = np.ones(n)
         if not name.startswith("gear"):
+            row["rpm_20hz"] = [round(float(r)) for r in m["rpm"][::SR // 20]]
             if name.startswith("start"):
                 row |= {"key_s": STORIES[name].key, "fires_s": round(m["fires"], 3)}
             else:
@@ -846,6 +1005,9 @@ def build(folder: Path) -> list:
         for path in {j[0].parent for j in jobs}:
             path.mkdir(parents=True, exist_ok=True)
         list(pool.map(lambda j: sf.write(j[0], j[1], SR, subtype="PCM_24"), jobs))
+    over = max(1.0, *(row["volume"] for *_, row in jobs))                            # where one would clip, all are turned down with it
+    for *_, row in jobs:
+        row["volume"] = round(row["volume"] / over, 6)
     index = out / "pack.json"
     index.write_text(json.dumps({"carsynth": __version__, "car": e.name, "slug": e.slug, "sample_rate": SR, "simulated": True, "idle_rpm": e.idle_rpm,
                                  "governed_rpm": e.governed_rpm, "positions": places, "loops": rows, "turbo": turbo, "oneshots": one}, indent=1))
@@ -857,4 +1019,5 @@ def build(folder: Path) -> list:
                 z.write(p, p.relative_to(out))
         return path
 
+    preview.write(out)
     return [pack("mixes", "turbo"), pack("stems_outside", "turbo/outside"), pack("stems_cabin", "turbo/cabin")]

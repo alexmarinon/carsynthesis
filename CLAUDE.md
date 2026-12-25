@@ -273,8 +273,8 @@ from `turbo.yaml`.
 A turbo diesel comes from `carsynth diesel cars/<slug>` and `diesel.yaml` (README, "A turbo diesel in stems"), as mixes and as stems that add up to them; it does not
 pass through `build`. Look up firing order, idle, governed speed, displacement, compression and torque, and say which figures were found and which assumed.
 When `diesel.py` changes, measure it against the ranges in `tests/test_diesel.py`. What makes a diesel sound real: every cylinder has a knock of its own that comes back each cycle with
-some 75 microseconds of jitter (one knock played six times, a perfect copy and fresh noise all sound wrong), its treble strikes first and its body swells after it into the next firing, valves and
-gears fill the gaps, and the tone hardly brightens with the revs. A starter is louder than the idle but has less bass, and is noise chopped by the compressions, not a tone.
+some 75 microseconds of jitter (one knock played six times, a perfect copy and fresh noise all sound wrong), its treble strikes first and its body swells after it into the next firing, pump, needles and valves
+tick over gaps that stay almost quiet (gears filling them sound like hiss), and the mechanics grow with the revs almost as fast as the combustion. A starter is louder than the idle but has less bass: gears that howl and hiss, slowed and swollen by every compression, not one steady tone.
 
 Superchargers and straight-cut gears are accessories too (`carsynth supercharger superchargers/<slug>`, `carsynth gearbox gearboxes/<slug>`; README, "Superchargers
 and straight-cut gears for any car", has the rules for playing them). For another gearbox look up its tooth counts and add them to `boxes`; say which were found and which
@@ -320,6 +320,7 @@ about 8 dB over the usual one: more is a crackle. Try other engines too (1, 2, 6
 | `carsynth/oneshots.py` | engine-start samples |
 | `carsynth/virtual.py` | recordings of a simulated engine (`carsynth simulate`) |
 | `carsynth/diesel.py` | simulated turbo diesel: loops as mixes and stems, start, stop and revs from a crank model (`carsynth diesel`) |
+| `carsynth/preview.py`, `preview_template.html` | the page that plays a diesel pack (`out/preview.html`): stems as MP3, a synth on one turn counter, a simple car |
 | `carsynth/turbo.py` | turbo spool loops, blow-off, flutter (`carsynth turbo`) |
 | `carsynth/accessory.py` | supercharger and straight-cut gear loops, shifts (`carsynth supercharger`, `carsynth gearbox`) |
 | `carsynth/quality.py` | loop measurements and grades |

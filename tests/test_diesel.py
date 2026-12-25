@@ -1,4 +1,7 @@
+import base64
+import io
 import json
+import re
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -7,7 +10,7 @@ import pytest
 import soundfile as sf
 from scipy import signal
 
-from carsynth import diesel, quality
+from carsynth import diesel, preview, quality
 from carsynth.manifest import ManifestError
 
 SR = diesel.SR
@@ -22,6 +25,8 @@ rpms: [1200, 2200, 4000]
 loop_seconds: 1.5
 """
 FOUR = "name: Four\nslug: four\nidle_rpm: 800\ngoverned_rpm: 4800\nfiring_order: [1, 3, 4, 2]\nheader_m: {1: 0.3, 2: 0.2, 3: 0.2, 4: 0.3}\nrpms: [1500, 2500, 4500]\ndisplacement_l: 2.0\ntorque_nm: 200\ninertia: 0.25\n"
+THREE = "name: Three\nslug: three\nidle_rpm: 850\ngoverned_rpm: 4500\nfiring_order: [1, 3, 2]\nheader_m: {1: 0.3, 2: 0.2, 3: 0.3}\nrpms: [1500, 2500, 4300]\ndisplacement_l: 1.4\ntorque_nm: 180\ninertia: 0.2\n"
+FIVE = "name: Five\nslug: five\nidle_rpm: 750\ngoverned_rpm: 4500\nfiring_order: [1, 2, 4, 5, 3]\nheader_m: {1: 0.4, 2: 0.3, 3: 0.2, 4: 0.3, 5: 0.4}\nrpms: [1300, 2500, 4300]\ndisplacement_l: 2.7\ntorque_nm: 340\ninertia: 0.4\ncompression: 25\n"
 V8 = """
 name: V8
 slug: v8
@@ -122,6 +127,39 @@ def test_a_one_shot_meets_the_idle_loop(pack):
                 assert np.abs(y[:int(0.15 * SR)]).max() < 1e-4                        # nothing is heard before the relay
 
 
+def test_the_preview_is_one_file_that_holds_every_loop(pack, tmp_path, monkeypatch):
+    out, info, _ = pack
+    page = (out / "preview.html").read_bytes()
+    assert 100_000 < len(page) <= preview.LIMIT
+    head, data, script = re.split(r'<script type="application/json" id="data">|</script>\n<script>', page.decode("utf-8"))
+    assert not re.search(r"""\b(src|href)=|@import|url\(|https?:|fetch\(|import\(""", head + script)
+    data = json.loads(data)
+    assert data["pack"] == info
+    stems = {r["file"]: row for row in info["loops"] + info["oneshots"] for v in row["stems"].values() for r in v.values()}
+    assert set(data["audio"]) == set(stems) | {r["file"] for t in info["turbo"] for r in t["stems"].values()}
+    lead = data["lead"]
+    for row in info["loops"]:
+        assert row["name"].encode() in page
+        ref = row["stems"]["outside"]["exhaust"]
+        n, mp3 = data["audio"][ref["file"]]
+        x, y = sf.read(io.BytesIO(base64.b64decode(mp3)))[0], sf.read(out / ref["file"])[0]
+        assert n == row["samples"] and np.corrcoef(x[lead:lead + n], y)[0, 1] > 0.97
+        seam = quality.seam_metrics(x[lead:lead + n], SR)
+        assert max(seam["seam_flux_ratio"], seam["seam_jump_ratio"]) < quality.SEAM_WARN
+    for shot in info["oneshots"]:
+        assert ("rpm_20hz" in shot) == ("gear" not in shot["name"])
+        assert "rpm_20hz" not in shot or len(shot["rpm_20hz"]) == int(np.ceil(shot["seconds"] * 20))
+    few = {**info, "turbo": [], "loops": info["loops"][:4], "oneshots": []}
+    for file in {r["file"] for row in few["loops"] for v in row["stems"].values() for r in v.values()}:
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).symlink_to(out / file)
+    (tmp_path / "pack.json").write_text(json.dumps(few))
+    small = preview.write(tmp_path).read_bytes()
+    assert small == preview.write(tmp_path).read_bytes() and len(small) < len(page)
+    monkeypatch.setattr(preview, "LIMIT", 1)                                         # a pack too large for the page: every step down can be encoded
+    assert len(preview.write(tmp_path).read_bytes()) < len(small)
+
+
 def test_neighbouring_loops_do_not_cancel(pack):
     out, info, _ = pack
     rows = {r["name"]: r for r in info["loops"]}
@@ -159,7 +197,7 @@ def test_a_heavy_flywheel_gets_a_longer_sample_and_a_hopeless_one_a_message(tmp_
 
 def test_nothing_rings_at_one_pitch(tmp_path):
     e = engine(tmp_path)
-    for position in ("exterior", "engine_bay"):
+    for position in ("exterior", "engine_bay", "interior"):
         y, _ = heard(e, 2200, 1.0, position)
         n = SR // 12
         p = np.mean([np.abs(np.fft.rfft(y[i:i + n] * np.hanning(n))) ** 2 for i in range(0, len(y) - n, n // 2)], axis=0)
@@ -214,6 +252,50 @@ def test_the_crank_starts_revs_and_stops_like_an_engine(tmp_path, text):
     assert 0.4 < stands < 2.0 and run.rpm[-SR // 5:].max() < 1.0
 
 
+@pytest.mark.parametrize("text, seed", [
+    (THREE, 1), (THREE, 2), (FOUR, 2), (FOUR, 3), (FIVE, 5), (THREE.replace("displacement_l: 1.4\ntorque_nm: 180\ninertia: 0.2", "displacement_l: 3.0\ntorque_nm: 300\ninertia: 0.3"), 1)],
+    ids=["three", "three2", "four", "four2", "five", "big_three"])
+def test_the_starter_gets_a_light_or_a_tight_engine_over_its_compressions(tmp_path, text, seed):
+    e = engine(tmp_path, text + f"seed: {seed}\n")
+    for index, name in ((60, "start_cold"), (61, "start_warm")):
+        run, fires, _ = diesel._crank(e, diesel.STORIES[name], np.random.default_rng([seed, index]))
+        cranking = run.rpm[int((diesel.STORIES[name].key + 0.08) * SR):int(fires * SR)]
+        assert np.mean(cranking < 25) * len(cranking) / SR < 0.4 and cranking.mean() > 120
+
+
+@pytest.mark.parametrize("seed", [1, 3])
+def test_a_v8_does_not_drone_once_a_turn(tmp_path, seed):
+    e = engine(tmp_path, V8 + f"seed: {seed}\n")
+    for m in in_step(e, (("idle", 600, diesel.IDLE_LOAD), ("on", 4000, 1.0), ("off", 4000, 0.0)), 1.5)[1:]:
+        for position in diesel.MIXES:
+            p = np.abs(np.fft.rfft(blended(m, position))) ** 2
+            order = lambda k: 10 * np.log10(p[2 * k * m["cycles"] - 2:2 * k * m["cycles"] + 3].sum())
+            assert order(1) < max(order(4), order(8)) - 14
+
+
+def test_the_hum_does_not_cancel_between_loops_near_1000_rpm(tmp_path):
+    loops = in_step(engine(tmp_path), [("idle", 680, diesel.IDLE_LOAD)] + [(ld, rpm, float(ld == "on")) for rpm in (820, 980, 1180) for ld in ("on", "off")], 2.0)
+    for m in loops:
+        puff, draw = (diesel.pipeline.cycle_harmonics(m["outside"][s], m["cycles"], 6)[-1] for s in ("exhaust", "intake"))
+        assert abs(np.angle(puff * np.conj(draw))) < 1.2, m["rpm"]                   # nor does the intake swallow the exhaust
+    for a, b in ((0, 1), (0, 2), (1, 3), (2, 4), (3, 5), (4, 6), (1, 2), (3, 4), (5, 6)):
+        for source in ("engine_bay", "interior", "intake"):
+            x, y = (diesel.pipeline.cycle_harmonics(v, m["cycles"], 6)[-1] / len(v) for m in (loops[a], loops[b]) for v in [m["outside"]["intake"] if source == "intake" else blended(m, source)])
+            assert abs(np.angle(x * np.conj(y))) < 1.2, (a, b, source)                # half way at most 1.7 dB are lost of what two loops in step give
+
+
+def test_the_cold_idle_does_not_turn_the_first_loops_away_from_the_warm_one(tmp_path):
+    loops = in_step(engine(tmp_path, FOUR + "seed: 2\n"), (("idle", 800, diesel.IDLE_LOAD), ("idle_cold", 1000, 1.2 * diesel.IDLE_LOAD), ("on", 1440, 1.0)), 2.0)
+    warm, _, on = (diesel.pipeline.cycle_harmonics(blended(m, "exterior"), m["cycles"], 4)[-1] for m in loops)
+    assert abs(np.angle(warm * np.conj(on))) < 1.1
+
+
+def test_the_intake_of_an_unevenly_firing_engine_keeps_to_the_same_cylinder(tmp_path):
+    e = engine(tmp_path, SIX.replace("[1, 4, 2, 6, 3, 5]", "[1, 4, 2, 5, 3, 6]") + "firing_deg: [0, 90, 240, 330, 480, 570]\n")
+    a, b = (diesel.pipeline.cycle_harmonics(m["outside"]["intake"], m["cycles"], 9) for m in in_step(e, (("on", 1450, 1.0), ("on", 3000, 1.0)), 1.5))
+    assert np.vdot(a, b).real > 0.6 * np.linalg.norm(a) * np.linalg.norm(b)
+
+
 def test_no_loop_drones_once_a_turn(pack):
     out, info, _ = pack
     for row in info["loops"]:
@@ -221,7 +303,7 @@ def test_no_loop_drones_once_a_turn(pack):
         for y in (sound(out, part) for part in parts):
             p = np.abs(np.fft.rfft(y)) ** 2
             order = lambda k: 10 * np.log10(p[2 * k * row["cycles"] - 2:2 * k * row["cycles"] + 3].sum())
-            assert order(1) < max(order(3), order(6)) - 6                             # recorded sixes: 26 to 34 dB under the firing order
+            assert order(1) < max(order(3), order(6)) - 16                             # recorded sixes: 26 to 34 dB under the firing order
 
 
 def test_the_clatter_alone_is_no_row_of_ticks(tmp_path):
@@ -253,7 +335,24 @@ def heard(e, rpm, load, position="exterior", seconds=6.0, stem=None):
     stems = {s: y * 10 ** ((diesel._target(e, s, rpm, load) - quality.loudness_db(y, SR)) / 20) for s, y in diesel.raw(e, run, 3).items()}
     per = 6 * int(120 / rpm * SR / 6)
     at = np.interp(np.arange(run.cycles * per) / per * 2 + run.turn[0], run.turn, np.arange(len(run.turn)))
+    if diesel.MIXES[position][0] == "cabin":
+        stems = {s: diesel._cabin(e, s, y) for s, y in stems.items()}
     return stems[stem] if stem else diesel._blend(position, stems), lambda x: np.interp(at, np.arange(len(x)), x).reshape(run.cycles, per)
+
+
+def in_step(e, states, seconds):
+    """Loops (load, rpm, fuel) of all stems at their levels, turned to each other as the pack has them."""
+    loops = []
+    for i, (name, rpm, fuel) in enumerate(states):
+        run = diesel.steady(e, rpm, fuel, i, 0.0, seconds)
+        stems = {s: y * 10 ** ((diesel._target(e, s, rpm, fuel) - quality.loudness_db(y, SR)) / 20) for s, y in diesel.raw(e, run, i).items()}
+        loops.append({"name": name, "load": name, "rpm": rpm, "cycles": run.cycles, "outside": stems, "cabin": {s: diesel._cabin(e, s, y) for s, y in stems.items()}})
+    diesel._in_step(e, loops)
+    return loops
+
+
+def blended(loop, position):
+    return diesel._blend(position, loop[diesel.MIXES[position][0]])
 
 
 def band(y, lo, hi, order=3):
@@ -284,6 +383,25 @@ def test_the_idle_knocks_like_a_recorded_six(tmp_path):
     assert 20 * np.log10(np.median(crest)) < 16
 
 
+def ticks(y, cycles, lo, hi):
+    """(share of the envelope that comes back one to three cycles later, dB from the quiet to the loud moments of the mean cycle)"""
+    v = cycles(np.convolve(band(y, lo, hi) ** 2, np.hanning(96), "same"))
+    z = 10 * np.log10(v[:, :v.shape[1] // 48 * 48].reshape(len(v), -1, 48).mean(2))
+    z -= z.mean(1, keepdims=True)
+    return np.mean([np.mean(z[:-k] * z[k:]) for k in (1, 2, 3)]) / np.mean(z ** 2), np.ptp(10 * np.log10(np.percentile(v.mean(0), (5, 95))))
+
+
+def test_the_treble_is_ticks_over_a_quiet_floor(tmp_path):
+    e = engine(tmp_path)
+    y, cycles = heard(e, 680, diesel.IDLE_LOAD)
+    z, turns = heard(e, 1700, 0.0)
+    for lo, hi in ((2000, 4000), (4000, 8000)):
+        same, deep = ticks(y, cycles, lo, hi)
+        assert 0.3 < same < 0.65 and 5.3 < deep < 10                                  # recorded idles: about 0.4 and 5.5 to 7 dB
+        same, deep = ticks(z, turns, lo, hi)
+        assert 0.07 < same < 0.4 and 2.5 < deep < 6                                    # a foot lifted leaves less of it, but no steady noise
+
+
 @pytest.mark.parametrize("rpm", [1700, 2950])
 def test_the_clatter_beats_with_the_firing_under_load(tmp_path, rpm):
     e = engine(tmp_path)
@@ -306,11 +424,15 @@ def test_the_tone_is_that_of_recorded_diesels(tmp_path, position, rpm, load, wan
     assert np.abs(off).max() < 8 and np.abs(off).mean() < 4
 
 
-def test_the_starter_heaves_over_every_compression_and_the_fuel_cut_ends_the_clatter(tmp_path):
-    e = engine(tmp_path)
+@pytest.fixture(scope="module")
+def gains(tmp_path_factory):
     with ThreadPoolExecutor(2) as pool:
-        gains = diesel._gains(e, pool)
-    gains["turbo"] = 1e-3
+        return {**diesel._gains(engine(tmp_path_factory.mktemp("gains")), pool), "turbo": 1e-3}
+
+
+@pytest.mark.parametrize("seed", [1, 4])
+def test_the_starter_heaves_over_every_compression_and_the_fuel_cut_ends_the_clatter(tmp_path, gains, seed):
+    e = engine(tmp_path, SIX + f"seed: {seed}\n")
     stems, _, fires, *_ = diesel.tell(e, "start_cold", gains)
     y, key = sum(stems.values()), diesel.STORIES["start_cold"].key
     cranks, idle = y[int((key + 0.05) * SR):int(fires * SR)], y[-SR:]

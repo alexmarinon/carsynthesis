@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "carsynth"
-version = "0.16.0"
+version = "0.17.0"
 description = "Turn labelled car recordings into seamless RPM loops per microphone position"
 requires-python = ">=3.10"
 dependencies = [
   "numpy>=1.26",
   "scipy>=1.11",
-  "soundfile>=0.12",
+  "soundfile>=0.13",
   "pyyaml>=6",
   "anyascii>=0.3",
 ]

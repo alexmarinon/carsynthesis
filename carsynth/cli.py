@@ -93,6 +93,7 @@ def cmd_simulate(a) -> int:
 def cmd_diesel(a) -> int:
     from . import diesel
     print("\n".join(f"zip: {p}" for p in diesel.build(Path(a.car_dir))))
+    print(f"to listen: open {Path(a.car_dir) / 'out' / 'preview.html'} in a browser")
     return 0
 
 

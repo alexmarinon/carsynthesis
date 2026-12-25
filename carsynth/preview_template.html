@@ -1,0 +1,897 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root { color-scheme: light dark; }
+.viz-root {
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+  --border: rgba(11,11,11,0.10); --wash: rgba(11,11,11,0.05); --s1: #257de0; --s2: #f47230; --track: #cce3fd; --fill: #2370cd;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --border: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.07); --s1: #338ced; --s2: #e76624; --track: #0e3d7e;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --grid: #303030; --axis: #474747;
+  --border: rgba(255,255,255,0.10); --wash: rgba(255,255,255,0.07); --s1: #338ced; --s2: #e76624; --track: #0e3d7e;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; overflow-wrap: break-word; }
+.viz-root { background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  min-height: 100vh; padding: 24px 16px 64px; }
+.wrap { max-width: 1120px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 0 0 2px; font-weight: 650; }
+h2 { font-size: 16px; margin: 0 0 4px; font-weight: 650; }
+.sub { color: var(--ink2); margin: 0 0 12px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin: 14px 0; }
+button, input { font: inherit; color: inherit; }
+.btn { background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; padding: 7px 12px; cursor: pointer; touch-action: manipulation; }
+.btn:hover { background: var(--wash); }
+.btn[aria-pressed="true"] { border-color: var(--s1); box-shadow: inset 0 0 0 1px var(--s1); font-weight: 600; }
+.btn.primary { background: var(--fill); border-color: var(--fill); color: #fff; font-weight: 600; }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.btn:focus-visible, input:focus-visible, .scroll:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+.seg { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.player { display: grid; grid-template-columns: minmax(230px, 320px) 1fr; gap: 24px; align-items: start; }
+.top { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px; }
+.hero { font-size: 56px; font-weight: 650; line-height: 1; }
+.hero small { font-size: 16px; font-weight: 500; color: var(--ink2); margin-left: 6px; }
+#road { text-align: right; font-size: 18px; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; }
+#road span { display: block; }
+.meter { position: relative; height: 10px; border-radius: 5px; background: var(--track); }
+.meter .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: var(--s1); width: 0; }
+.meter .tick { position: absolute; top: 14px; width: 1px; height: 6px; background: var(--axis); }
+.meter .ticklabel { position: absolute; top: 22px; transform: translateX(-50%); font-size: 11px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+#rpmMeter { margin: 18px 0 44px; }
+.gauge { display: flex; justify-content: space-between; margin-bottom: 6px; }
+.gauge span:last-child { color: var(--ink2); }
+.row { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+.row > .name { color: var(--ink2); min-width: 78px; }
+input[type=range] { accent-color: var(--s1); min-width: 0; margin: 0; height: 28px; }
+.row > input[type=range] { flex: 1; min-width: 140px; }
+.row output { min-width: 62px; text-align: right; font-variant-numeric: tabular-nums; }
+.pedals { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; margin: 14px 0 8px; }
+.pedal { padding: 20px 8px; font-size: 16px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.pedal.down { background: var(--fill); color: #fff; border-color: var(--fill); }
+.hint { color: var(--ink2); font-size: 12px; margin: 6px 0; }
+.mix { min-height: 172px; margin-top: 14px; font-size: 12px; }
+.mix th, .mix td { padding: 1px 0; text-align: right; border: 0; }
+.mix th { border-bottom: 1px solid var(--grid); }
+.mix td:nth-child(2) { width: 34%; padding: 0 10px; }
+.mix td:last-child { padding-left: 8px; }
+.mix i { display: block; height: 6px; border-radius: 3px; }
+.stem { display: grid; grid-template-columns: 96px 40px 40px minmax(90px, 1fr) 64px minmax(60px, 0.6fr); gap: 4px 10px; align-items: center; padding: 3px 0; }
+.stem .btn { padding: 5px 0; }
+.stem .solo[aria-pressed="true"], .stem .mute[aria-pressed="true"] { background: var(--fill); color: #fff; }
+.stem output { text-align: right; font-variant-numeric: tabular-nums; }
+.stem .meter { height: 6px; }
+.stem.out { color: var(--ink2); }
+.master { border-top: 1px solid var(--grid); margin-top: 6px; padding-top: 8px; }
+.scale { display: inline-flex; align-items: center; gap: 8px; color: var(--ink2); font-size: 12px; }
+.scale i { width: 110px; height: 10px; border-radius: 5px; }
+.plot { position: relative; }
+canvas { display: block; width: 100%; height: 260px; touch-action: pan-y; }
+.tip { position: absolute; top: 8px; pointer-events: none; background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 6px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.18); z-index: 5; white-space: nowrap; }
+.tip b { font-size: 14px; display: block; }
+.tip span { color: var(--ink2); }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: center; padding: 3px 4px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--ink2); font-weight: 500; font-size: 12px; padding: 8px 4px; }
+th:first-child, td:first-child { text-align: left; position: sticky; left: 0; background: var(--surface); padding-right: 10px; z-index: 1; }
+td small { color: var(--ink2); display: block; line-height: 1.2; }
+.scroll { overflow-x: auto; }
+.play { width: 38px; height: 34px; padding: 0; }
+.now { position: sticky; bottom: 0; background: var(--surface); border-top: 1px solid var(--grid); padding: 10px 0 2px; margin-top: 10px; overflow-wrap: anywhere; z-index: 2; }
+kbd { border: 1px solid var(--axis); border-radius: 4px; padding: 0 5px; font: inherit; }
+.keys span { display: inline-block; margin-right: 12px; }
+@media (max-width: 720px) {
+  .viz-root { padding: 16px 10px 48px; }
+  .card { padding: 14px 12px; }
+  .player { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+  .player > div:first-child { display: contents; }
+  .player > div:last-child { order: 1; }
+  #boost, .mix { order: 2; margin-top: 14px; }
+  #rpmMeter { margin: 14px 0 34px; }
+  .row { margin: 8px 0; }
+  .row > span.name { display: none; }
+  .row > input[type=range] { min-width: 90px; }
+  .seg .btn { padding: 7px 10px; }
+  .stem { grid-template-columns: 1fr 64px 48px 48px; padding: 6px 0; }
+  .stem output { order: 1; }
+  .stem .btn { order: 2; padding: 8px 0; }
+  .stem input, .stem .meter { order: 3; grid-column: 1 / -1; }
+  .stem i { display: none; }
+  .btn { min-height: 40px; }
+  .play { width: 42px; height: 40px; }
+  .keys { display: none; }
+  canvas { height: 210px; }
+}
+</style>
+</head>
+<body>
+<div class="viz-root"><div class="wrap">
+  <h1 id="title"></h1>
+  <p class="sub" id="subtitle"></p>
+
+  <section class="card">
+    <h2>Engine preview</h2>
+    <p class="sub"><b>Start the engine, then hold the throttle.</b> Auto changes gear by itself. The loops play as in a game: crossfaded and re-pitched by RPM and load.</p>
+    <div class="player">
+      <div>
+        <div class="top"><div class="hero"><span id="rpmNow">0</span><small>rpm</small></div><div id="road"><span id="gearNow"></span><span id="speedNow"></span></div></div>
+        <div class="meter" id="rpmMeter" role="img" aria-label="Current RPM against the loops of the pack"><div class="fill" id="rpmFill"></div></div>
+        <div id="boost">
+          <div class="gauge"><span id="boostNow">Boost 0 %</span><span id="krpmNow"></span></div>
+          <div class="meter" id="boostMeter" role="img" aria-label="Boost, estimated from the speed of the turbo"><div class="fill" id="boostFill"></div></div>
+        </div>
+        <div class="mix"><table aria-label="Loops now sounding"><thead><tr><th>Now sounding</th><th></th><th>Weight</th><th>Speed</th></tr></thead><tbody id="mix"></tbody></table></div>
+      </div>
+      <div>
+        <div class="row"><span class="name">Engine</span><div class="seg" id="starts" role="group" aria-label="Engine"></div><button class="btn" id="stop" hidden>Stop engine</button><span class="hint" id="loading" role="status"></span></div>
+        <div class="row"><span class="name">Position</span><div class="seg" id="positions" role="group" aria-label="Position"></div></div>
+        <div class="row"><span class="name">Mode</span><div class="seg" role="group" aria-label="Mode">
+          <button class="btn" id="modeDrive" aria-pressed="true">Drive</button>
+          <button class="btn" id="modeFixed" aria-pressed="false">Fixed RPM</button></div>
+          <button class="btn" id="wander" aria-pressed="true" title="No engine holds its speed quite still: the RPM of all loops drifts by 0.4 to 1.2 %">RPM wander</button></div>
+        <div id="driveUi">
+          <div class="row"><span class="name">Gear</span><div class="seg" id="gears" role="group" aria-label="Gear"></div></div>
+          <div class="pedals"><button class="btn pedal" id="brake">Brake</button><button class="btn pedal" id="pedal">Hold for full throttle</button></div>
+          <div class="row"><label class="name" for="throttle">Throttle</label><input type="range" id="throttle" min="0" max="100" value="0"><output id="throttleNow">0 %</output></div>
+          <div class="row" id="revRow"><span class="name">One-shots</span><div class="seg" id="revs" role="group" aria-label="One-shots"></div></div>
+          <p class="hint keys"><span><kbd>Space</kbd> or <kbd>W</kbd> throttle</span><span><kbd>S</kbd> brake</span><span><kbd>A</kbd> <kbd>D</kbd> gear down, up</span><span><kbd>N</kbd> neutral</span><span><kbd>E</kbd> start, stop</span><span><kbd>1</kbd> to <kbd id="lastKey">4</kbd> position</span></p>
+        </div>
+        <div id="fixedUi" hidden>
+          <div class="row"><label class="name" for="rpmSlider">RPM</label><input type="range" id="rpmSlider" step="10"><output id="rpmSliderNow"></output></div>
+          <div class="row"><label class="name" for="loadSlider">Load</label><input type="range" id="loadSlider" min="0" max="100" value="100"><output id="loadSliderNow">100 %</output></div>
+          <p class="hint">Load blends from the off loops (0 %) to the on loops (100 %).</p>
+        </div>
+      </div>
+    </div>
+  </section>
+  <p class="sub" id="quality"></p>
+
+  <section class="card">
+    <h2>Stems</h2>
+    <p class="sub">Each stem at the gain the chosen position gives it, plus your fader. The mixes in the pack are these stems added up with every fader at 0 dB, those of the loops without the turbo.</p>
+    <div id="stems"></div>
+    <div class="row"><button class="btn" id="reset">Reset the faders</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Spectrum</h2>
+    <p class="sub">What is playing now: level in dB over frequency in Hz.</p>
+    <div class="row"><div class="seg"><button class="btn" id="asLine" aria-pressed="true">Spectrum</button><button class="btn" id="asGram" aria-pressed="false">Spectrogram</button></div><span class="scale" id="gramScale" hidden><span>−100 dB</span><i></i><span>−20 dB</span></span></div>
+    <div class="plot" id="plot"><canvas id="spectrum" role="img" aria-label="Live spectrum of what is playing"></canvas><div class="tip" id="tip" hidden><b></b><span></span></div></div>
+  </section>
+
+  <section class="card">
+    <h2>Files</h2>
+    <p class="sub" id="filesNote"></p>
+    <div class="row"><div class="seg" id="folders"></div></div>
+    <div class="row"><div class="seg"><button class="btn" id="asFile" aria-pressed="true">Full scale, as in the file</button><button class="btn" id="asVolume" aria-pressed="false">At its volume</button></div></div>
+    <div class="scroll" tabindex="0" aria-label="Files of the pack"><table id="files"></table></div>
+    <p class="now" id="now" role="status" hidden></p>
+  </section>
+</div></div>
+
+<script type="application/json" id="data">__DATA__</script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const D = JSON.parse($("data").textContent), P = D.pack;
+$("data").remove();
+const el = (tag, attrs = {}, text) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+const fmt = (x, d = 0) => (x === null || x === undefined || !isFinite(x)) ? "–" : Number(x).toLocaleString("en-AU", { minimumFractionDigits: d, maximumFractionDigits: d });
+const clamp = (x, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x));
+const words = (name) => name.replace(/_/g, " ").replace(/(\D)(\d)/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
+const press = (b, on) => b.setAttribute("aria-pressed", on);
+
+/* ---------- the pack ---------- */
+const LISTED = P.loops.map((l) => ({ ...l, turns: 2 * l.cycles, clock: 0 })), LOOPS = [...LISTED].sort((a, b) => a.rpm - b.rpm);
+const TURBO = (P.turbo || []).map((t) => ({ name: Object.values(t.stems)[0].file.replace(/.*_(turbo_.*)\.wav/, "$1"), load: "turbo", rpm: 1000 * t.krpm, turns: Math.round(1000 * t.krpm / 60 * t.samples / P.sample_rate),
+  samples: t.samples, clock: 1, stems: Object.fromEntries(Object.entries(t.stems).map(([view, ref]) => [view, { turbo: ref }])) })).sort((a, b) => a.rpm - b.rpm);
+const SHOTS = P.oneshots || [], shot = (name) => SHOTS.find((s) => s.name === name);
+const IDLE = LOOPS.find((l) => l.name === "idle") || LOOPS[0], COLD = LOOPS.find((l) => l.name === "idle_cold") || IDLE;
+const STARTS = SHOTS.filter((s) => s.key_s !== undefined), STOP = SHOTS.find((s) => s.cut_s !== undefined), REVS = SHOTS.filter((s) => s.pedal_s);
+const CHANGES = SHOTS.filter((s) => ![...STARTS, STOP, ...REVS].includes(s));
+const PLACES = Object.keys(P.positions), viewOf = (place) => P.positions[place].stems;
+const VIEWS = [...new Set([...LOOPS, ...TURBO, ...SHOTS].flatMap((r) => Object.keys(r.stems)))];
+const STEMS = [...new Set([...LOOPS, ...TURBO, ...SHOTS].flatMap((r) => Object.values(r.stems).flatMap((v) => Object.keys(v))))];
+const GOVERNED = P.governed_rpm, TOP = Math.max(GOVERNED, ...LOOPS.map((l) => l.rpm));
+const files = (row, view) => Object.values(row.stems[view] || {}).map((r) => r.file);
+
+/* ---------- decoding ---------- */
+let ctx = null, desk = null;
+const bank = new Map(), ready = new Map();
+let lag = null;
+const decode = (b64) => new Promise((ok, no) => ctx.decodeAudioData(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer, ok, no));
+const click = async () => {                                   // where a click in the middle of a file comes out: the delay of this browser's decoder
+  const b = await decode(D.click), x = b.getChannelData(0);
+  let at = 0;
+  for (let i = 1; i < x.length; i++) if (Math.abs(x[i]) > Math.abs(x[at])) at = i;
+  return at / b.sampleRate - D.lead / D.rate;
+};
+function sound(file) {
+  if (!bank.has(file)) bank.set(file, (async () => {
+    const [n, b64] = D.audio[file], [buffer, late] = await Promise.all([decode(b64), lag = lag || click()]);
+    ready.set(file, { buffer, from: D.lead / D.rate + late, seconds: n / D.rate });
+    D.audio[file][1] = null;
+  })());
+  return bank.get(file);
+}
+async function sounds(list) {
+  const left = [...list];
+  await Promise.all(Array.from({ length: 4 }, async () => { while (left.length) await sound(left.shift()); }));
+}
+const have = (row, view) => files(row, view).every((f) => ready.has(f));
+
+/* ---------- the loops: every rate comes from one RPM, and every loop starts where the turn counter stands ---------- */
+const BLOCK = 128, STEP = 8 * BLOCK, LAW = 0.6, FRESH_S = 20;  // a playback rate is read once per block of 128 samples
+function shares(ladder, rpm) {
+  const i = ladder.findIndex((l) => l.rpm > rpm);
+  if (!ladder.length || i === 0) return ladder.slice(0, 1).map((l) => [l, 1]);
+  if (i < 0) return [[ladder[ladder.length - 1], 1]];
+  const a = ladder[i - 1], b = ladder[i], f = Math.log(rpm / a.rpm) / Math.log(b.rpm / a.rpm);
+  return [[a, 1 - f], [b, f]];
+}
+class Synth {
+  constructor(context, at, out) {                              // out(view, stem): the node a stem goes to
+    Object.assign(this, { ctx: context, out, n: Math.ceil(at * context.sampleRate / BLOCK) * BLOCK, turn: [0, 0], rate: null, voices: new Map(), view: null });
+  }
+  get t() { return this.n / this.ctx.sampleRate; }
+  part(stem, ref, view) {
+    const src = this.ctx.createBufferSource(), gain = this.ctx.createGain();
+    src.buffer = ready.get(ref.file).buffer;
+    gain.gain.value = 0;
+    src.connect(gain).connect(this.out(view, stem));
+    src.onended = () => gain.disconnect();
+    return { src, gain, volume: ref.volume };
+  }
+  weights({ rpm, load, krpm = 0, cold = 0, level = 1 }) {
+    const sum = new Map(), g = new Map(), can = (l) => have(l, this.view);
+    const add = (part, state, first) => {
+      if (part <= 0) return;
+      for (const [l, f] of shares([first, ...LOOPS.filter((l) => l.load === state && l.rpm > first.rpm)].filter(can), rpm)) sum.set(l, (sum.get(l) || 0) + part * f);
+    };
+    for (const [c, first] of [[1 - cold, IDLE], [cold, COLD]]) { add(c * load, "on", first); add(c * (1 - load), "off", first); }
+    for (const [l, f] of shares(TURBO.filter(can), 1000 * krpm)) sum.set(l, f);
+    for (const [l, f] of sum) if (f * level > 0) g.set(l, level * f ** LAW);
+    return g;
+  }
+  open(loop) {
+    const where = (this.turn[loop.clock] / loop.turns) % 1, v = { born: this.n, quiet: 0, g: 0, parts: [] };
+    for (const [stem, ref] of Object.entries(loop.stems[this.view] || {})) {
+      const p = this.part(stem, ref, this.view), s = ready.get(ref.file);
+      p.k = s.seconds / loop.turns;
+      p.src.loop = true; p.src.loopStart = s.from; p.src.loopEnd = s.from + s.seconds;
+      p.gain.gain.setValueAtTime(0, this.t);
+      p.src.playbackRate.setValueAtTime(this.rate[loop.clock] * p.k, this.t);
+      p.src.start(this.t, s.from + where * s.seconds);
+      v.parts.push(p);
+    }
+    this.voices.set(loop, v);
+    return v;
+  }
+  close(loop, over = 0.02) {
+    for (const p of this.voices.get(loop).parts) { p.gain.gain.linearRampToValueAtTime(0, this.t + over); p.src.stop(this.t + over + 0.01); }
+    this.voices.delete(loop);
+  }
+  step(s) {                                                    // s: rpm, load, krpm, cold, level at the end of this step
+    const next = [s.rpm / 60, 1000 * (s.krpm || 0) / 60], g = this.weights(s), end = (this.n + STEP) / this.ctx.sampleRate;
+    this.rate = this.rate || next;
+    for (const [l, v] of [...this.voices]) {
+      if (this.n - v.born > FRESH_S * this.ctx.sampleRate && g.has(l) || v.quiet > 25) this.close(l);      // begun anew, no rounding adds up
+    }
+    for (const l of g.keys()) if (!this.voices.has(l)) this.open(l);
+    for (const [l, v] of this.voices) {
+      v.g = g.get(l) || 0;
+      v.quiet = v.g ? 0 : v.quiet + 1;
+      for (const p of v.parts) {
+        p.gain.gain.linearRampToValueAtTime(v.g * p.volume, end);
+        p.src.playbackRate.linearRampToValueAtTime(next[l.clock] * p.k, end);
+      }
+    }
+    const m = STEP / BLOCK;
+    this.turn = this.turn.map((x, i) => x + (m * this.rate[i] + (next[i] - this.rate[i]) * (m - 1) / 2) * BLOCK / this.ctx.sampleRate);
+    this.rate = next;
+    this.n += STEP;
+  }
+  catchUp(t) {                                                 // the page slept: everything held its last value meanwhile
+    const m = Math.ceil((t - this.t) * this.ctx.sampleRate / BLOCK);
+    if (m <= 0 || !this.rate) return;
+    this.turn = this.turn.map((x, i) => x + this.rate[i] * m * BLOCK / this.ctx.sampleRate);
+    this.n += m * BLOCK;
+    for (const [l, v] of this.voices) for (const p of v.parts) { p.gain.gain.setValueAtTime(v.g * p.volume, this.t); p.src.playbackRate.setValueAtTime(this.rate[l.clock] * p.k, this.t); }
+  }
+  turnTo(view) {
+    for (const l of [...this.voices.keys()]) this.close(l, 0.05);
+    this.view = view;
+  }
+  play(row, { offset = 0, rise = 0 } = {}) {                   // a one-shot, all its stems together
+    const at = this.t, parts = Object.entries(row.stems[this.view] || {}).map(([stem, ref]) => {
+      const p = this.part(stem, ref, this.view), s = ready.get(ref.file);
+      if (rise) p.gain.gain.setValueAtTime(0, at);
+      p.gain.gain[rise ? "linearRampToValueAtTime" : "setValueAtTime"](p.volume, at + rise);
+      p.src.start(at, s.from + offset, Math.max(0.001, s.seconds - offset));
+      return p;
+    });
+    return { row, at, offset, stop: (over) => parts.forEach((p) => { p.gain.gain.setTargetAtTime(0, this.t, over / 3); try { p.src.stop(this.t + 2 * over); } catch (e) {} }) };
+  }
+}
+
+/* ---------- the mixing desk: loops and one-shots -> gain of the position -> fader -> master ---------- */
+const mix = Object.fromEntries(STEMS.map((s) => [s, { db: 0, mute: false, solo: false }]));
+let place = PLACES[0], volume = 0.9;
+const fader = (stem) => {
+  const m = mix[stem], alone = STEMS.some((s) => mix[s].solo);
+  return m.mute || (alone && !m.solo) || m.db <= -40 ? 0 : 10 ** (m.db / 20);
+};
+const gainOf = (p, stem) => { const g = P.positions[p].gain[stem]; return g === undefined ? 1 : g; };
+function newDesk() {
+  const master = ctx.createGain(), limiter = ctx.createDynamicsCompressor(), scope = ctx.createAnalyser(), faders = {}, meters = {}, buses = {};
+  master.gain.value = volume;
+  limiter.threshold.value = -3; limiter.ratio.value = 12; limiter.attack.value = 0.003; limiter.release.value = 0.1;
+  scope.fftSize = 8192; scope.smoothingTimeConstant = 0.6; scope.minDecibels = -110; scope.maxDecibels = -10;
+  master.connect(limiter).connect(scope).connect(ctx.destination);
+  for (const s of STEMS) {
+    faders[s] = ctx.createGain(); faders[s].gain.value = fader(s);
+    meters[s] = ctx.createAnalyser(); meters[s].fftSize = 2048;
+    faders[s].connect(meters[s]).connect(master);
+  }
+  const bus = (view, stem) => {
+    const key = `${view}/${stem}`;
+    if (!buses[key]) {
+      buses[key] = ctx.createGain();
+      buses[key].gain.value = gainOf(viewOf(place) === view ? place : PLACES.find((p) => viewOf(p) === view) || place, stem);
+      buses[key].connect(faders[stem]);
+    }
+    return buses[key];
+  };
+  const settle = () => {
+    const now = ctx.currentTime;
+    master.gain.setTargetAtTime(volume, now, 0.02);
+    for (const s of STEMS) {
+      faders[s].gain.setTargetAtTime(fader(s), now, 0.015);
+      bus(viewOf(place), s).gain.setTargetAtTime(gainOf(place, s), now, 0.02);
+    }
+  };
+  return { master, scope, meters, bus, settle };
+}
+function wake() {
+  if (!ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    try { ctx = new AC({ sampleRate: D.rate }); } catch (e) { ctx = new AC(); }
+    desk = newDesk();
+  }
+  if (ctx.state !== "running") ctx.resume();
+}
+
+/* ---------- the engine and the car ---------- */
+const FRICTION = 0.12, SPIN = 1.35 * GOVERNED;                 // fuel that holds the idle; rpm per second a free engine gains on full fuel
+const KMH = [8.6, 15.2, 23.5, 35, 40];                         // per 1000 rpm: five gears of a heavy four-wheel drive
+const MASS = 2300, TORQUE = 430, INERTIA = 0.7;
+const S = { on: false, manual: false, gear: 0, auto: false, kmh: 0, rpm: IDLE.rpm, heard: 0, held: false, slide: 0, brake: false, load: 0, krpm: 0, cold: 0, level: 0,
+  shot: null, ask: null, shift: 0, wander: true, wantRpm: 1500, wantLoad: 1, x: 0, w: 0 };
+let synth = null;
+const pedal = () => (S.shift > 0 || S.ask ? 0 : S.held ? 1 : S.slide);
+const idleNow = () => IDLE.rpm + S.cold * (COLD.rpm - IDLE.rpm);
+const krpmAt = (rpm, load) => {
+  const on = (state) => {
+    const l = [IDLE, ...LOOPS.filter((q) => q.load === state && q.rpm > IDLE.rpm)], i = clamp(l.findIndex((q) => q.rpm > rpm), 0, l.length), k = (q) => q.turbo_krpm || 0;
+    if (rpm >= l[l.length - 1].rpm) return k(l[l.length - 1]);
+    return i === 0 ? k(l[0]) : k(l[i - 1]) + (k(l[i]) - k(l[i - 1])) * (rpm - l[i - 1].rpm) / (l[i].rpm - l[i - 1].rpm);
+  };
+  return load * on("on") + (1 - load) * on("off");
+};
+const KRPM = Math.max(0, ...LOOPS.map((l) => l.turbo_krpm || 0));
+const boost = () => (KRPM ? clamp(S.krpm / KRPM) ** 2 : 0);
+const air = () => (KRPM ? 0.36 + 0.5 * Math.min(S.krpm / KRPM / 0.7, 1) : 0.86);          // no more fuel than the air on hand will burn
+const drag = (rpm) => FRICTION * (0.6 + 0.4 * rpm / IDLE.rpm);
+const asked = (foot) => idleNow() + foot * (1.01 * GOVERNED - idleNow());
+const feed = (rpm, foot, stiff) => clamp(drag(rpm) + stiff * (asked(foot) - rpm) / IDLE.rpm);      // the governor gives the fuel for the speed the foot asks for
+const loadOf = (fuel) => { const r = fuel / air(); return r * (air() + (1 - air()) * r ** 3); };          // all the fuel the air allows sounds as the on loops
+function revFree(rpm, foot, dt) {
+  const fuel = Math.min(air(), feed(rpm, foot, 6));
+  return [Math.max(0, rpm + dt * SPIN * (fuel - drag(rpm))), loadOf(fuel)];
+}
+function track(row) {                                          // the RPM within a one-shot, 20 values a second
+  if (row.rpm_20hz) return row.rpm_20hz;
+  if (!row.guess) {
+    row.guess = [];
+    for (let i = 0, rpm = row.key_s === undefined ? IDLE.rpm : 0; i < 20 * row.seconds; i++) {
+      const t = i / 20, foot = (row.pedal_s || []).filter((p) => p < t).length % 2;
+      if (row.cut_s !== undefined) rpm = t < row.cut_s ? rpm : Math.max(0, rpm - 0.05 * 1.4 * IDLE.rpm);
+      else if (row.key_s !== undefined && t < row.fires_s) rpm = t < row.key_s ? 0 : 200;
+      else rpm = revFree(rpm, foot, 0.05)[0];
+      row.guess.push(rpm);
+    }
+  }
+  return row.guess;
+}
+const trackAt = (row, t) => { const v = track(row), x = clamp(20 * t, 0, v.length - 1), i = Math.floor(x); return v[i] + (x - i) * ((v[i + 1] ?? v[i]) - v[i]); };
+function hunt(dt, rpm) {                                       // no governor holds the speed quite still
+  const gauss = Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random());
+  S.x += -S.x / 0.6 * dt + Math.sqrt(2 * dt / 0.6) * gauss;
+  S.w += (S.x - S.w) * dt / 0.15;
+  return S.wander ? 1 + (0.004 + 0.008 * clamp(1 - (rpm / IDLE.rpm - 1) / 0.5)) * S.w : 1;
+}
+const toward = (x, to, up, down = up) => x + clamp(to - x, -down, up);
+function inGear(dt) {
+  const foot = pedal(), locked = 1000 * S.kmh / KMH[S.gear - 1], bite = idleNow() * (1 + 0.8 * foot), slips = locked < bite, grip = 377 / KMH[S.gear - 1];
+  const fuel = S.shift > 0 || S.ask ? 0 : air() * Math.min(1, 0.35 + foot) * feed(S.rpm, foot, 2);
+  const push = S.shift > 0 || (slips && !foot) ? 0 : TORQUE * (fuel - drag(S.rpm)) * (S.rpm > 1.02 * GOVERNED ? 0.3 : 1);
+  const v = S.kmh / 3.6, force = 0.85 * grip * push - (v > 0.01 ? 300 + 0.9 * v * v : 0) - (S.brake ? 6 * MASS : 0);
+  S.kmh = Math.max(0, S.kmh + 3.6 * dt * force / (MASS + INERTIA * grip * grip));
+  S.rpm += (Math.max(locked, bite) - S.rpm) * (1 - Math.exp(-dt / (S.shift > 0 ? 0.18 : 0.06)));
+  if (S.auto && S.shift <= 0 && !S.ask) {
+    const up = Math.max(1.9 * IDLE.rpm, Math.min((0.42 + 0.42 * foot) * GOVERNED, foot > 0.05 ? 0.92 * asked(foot) : Infinity));
+    if (foot > 0.05 && S.gear < KMH.length && locked > up) shift(S.gear + 1);
+    else if (S.gear > 1 && locked < up / 2.05) shift(S.gear - 1);
+  }
+  return loadOf(fuel);
+}
+function drive(dt) {                                           // one step of engine and car: what the loops shall play at its end
+  let want;
+  S.shift -= dt;
+  if (S.held && S.shot && S.shot.row.key_s !== undefined) skip();
+  if (S.shot) {
+    const { row, at, offset } = S.shot, t = synth.t + dt - at + offset, joins = row.idle_from_s;
+    S.level = Math.max(0, S.level - dt / (row.idle_out_s || 0.12));
+    S.heard = trackAt(row, t);
+    const foot = (row.pedal_s || []).filter((p) => p < t).length % 2;
+    S.krpm += (krpmAt(S.heard, foot) - S.krpm) * dt / (foot ? 1 : 2);
+    if (joins !== undefined && t >= joins) {
+      S.cold = row.idle_loop === COLD.name && COLD !== IDLE ? 1 : 0;
+      Object.assign(S, { shot: null, rpm: idleNow(), load: FRICTION, level: 0, rise: row.idle_in_s || 0.3, krpm: row.turbo_krpm_end ?? S.krpm });
+    } else if (t > row.seconds) finish();
+    roll(dt);
+    return { rpm: S.shot ? Math.max(S.heard, 100) : S.rpm, load: S.load, krpm: Math.max(S.krpm, 1), cold: S.cold, level: S.level };
+  }
+  if (S.manual) {
+    S.rpm += (S.wantRpm - S.rpm) * (1 - Math.exp(-dt / 0.06));
+    want = S.wantLoad;
+    S.cold = 0;
+  } else {
+    S.cold = Math.max(0, S.cold - dt / (S.ask ? 0.8 : 30));     // it warms up
+    if (S.gear) want = inGear(dt); else { [S.rpm, want] = revFree(S.rpm, pedal(), dt); roll(dt); }
+    if (S.ask && S.rpm < 1.06 * IDLE.rpm && !S.cold && have(S.ask, synth.view)) { const row = S.ask; S.ask = null; shoot(row); }
+  }
+  S.level = Math.min(1, S.level + dt / (S.rise || 0.1));
+  S.load = toward(S.load, want, dt / 0.2, dt / 0.35);
+  const load = S.manual ? S.load : Math.max(S.load, 0.1 * clamp((1.25 - S.rpm / idleNow()) / 0.25)), goal = krpmAt(S.rpm, load);
+  S.krpm += (goal - S.krpm) * dt / (goal > S.krpm ? 1 : 2);
+  S.heard = S.rpm * hunt(dt, S.rpm);
+  return { rpm: S.heard, load, krpm: Math.max(S.krpm, 1), cold: S.cold, level: S.level };
+}
+function roll(dt) { S.kmh = Math.max(0, S.kmh - 3.6 * dt * (S.kmh > 0.1 ? 0.13 + 0.0004 * (S.kmh / 3.6) ** 2 : 0) - 3.6 * dt * (S.brake ? 6 : 0)); }
+function shoot(row) {
+  const late = row.cut_s === undefined ? 0 : Math.max(0, row.cut_s - 0.1);       // the engine dies when the key is turned, not half a second later
+  S.shot = synth.play(row, { offset: late, rise: late ? row.idle_out_s : 0 });
+}
+let lastChange = null;
+const lowest = () => 1 + KMH.findIndex((k) => 1000 * S.kmh / k < 1.1 * GOVERNED);          // a lower gear would tear the engine apart
+function shift(gear) {
+  gear = clamp(gear, 0, KMH.length);
+  if (gear === S.gear || (gear && gear < lowest()) || S.ask || (S.shot && S.on)) return;
+  S.gear = gear; S.shift = gear ? 0.5 : 0;
+  if (!gear) S.auto = false;
+  const choice = CHANGES.filter((c) => (c !== lastChange || CHANGES.length === 1) && synth && have(c, synth.view));
+  if (synth && gear && choice.length) synth.play(lastChange = choice[Math.floor(Math.random() * choice.length)]);
+}
+const cranks = () => !!S.shot && synth.t - S.shot.at + S.shot.offset < (S.shot.row.fires_s ?? -1) + 0.3;
+function skip() {                                              // the foot goes down while a start or a rev is still playing
+  if (!S.shot || S.ask || S.shot.row === STOP || cranks()) return;
+  const { row, at, offset, stop } = S.shot, t = synth.t - at + offset;
+  stop(0.15);
+  S.cold = row.idle_loop === COLD.name && COLD !== IDLE ? 1 : 0;
+  Object.assign(S, { shot: null, rpm: Math.max(trackAt(row, t), IDLE.rpm), rise: 0.12, load: 0.3 });
+}
+
+/* ---------- running it ---------- */
+const AHEAD_S = 0.08;
+function pump() {
+  if (!synth) return;
+  synth.catchUp(ctx.currentTime + 0.01);
+  const until = ctx.currentTime + (document.hidden ? 1.6 : AHEAD_S);              // a hidden page is woken once a second
+  while (synth && synth.t < until) synth.step(drive(STEP / ctx.sampleRate));
+}
+setInterval(pump, 20);
+document.addEventListener("visibilitychange", pump);
+let turnKey = {};
+const core = (view, rpm) => [IDLE, COLD, ...["on", "off"].flatMap((s) => LOOPS.filter((l) => l.load === s).sort((a, b) => Math.abs(Math.log(a.rpm / rpm)) - Math.abs(Math.log(b.rpm / rpm))).slice(0, 3))];
+const rest = (view) => [...new Set([...LOOPS, ...TURBO, ...CHANGES, ...(STOP ? [STOP] : []), ...REVS].flatMap((r) => files(r, view)))];
+async function fetchRest(view) {
+  const all = rest(view), show = setInterval(() => { $("loading").textContent = `Decoding ${all.filter((f) => ready.has(f)).length} of ${all.length}`; }, 200);
+  try { await sounds(all); } finally { clearInterval(show); $("loading").textContent = ""; showState(); }
+}
+const failed = (e) => { $("loading").textContent = `This browser cannot play the page: ${e.message || e}`; finish(); };
+async function start(row) {
+  const mine = turnKey = {}, view = viewOf(place);
+  stopFile(); wake();
+  S.starting = true; showState();
+  $("loading").textContent = "Decoding…";
+  try {
+    await new Promise((done) => setTimeout(done, 30));                             // so that the word is on the screen
+    await sounds([...(row ? files(row, view) : []), ...(row ? [IDLE, COLD] : core(view, S.wantRpm)).flatMap((l) => files(l, view))]);
+    if (turnKey !== mine) return;
+    synth = new Synth(ctx, ctx.currentTime + 0.05, desk.bus);
+    synth.view = view;
+    Object.assign(S, { on: true, starting: false, shot: null, ask: null, rpm: S.manual ? S.wantRpm : IDLE.rpm, load: S.manual ? S.wantLoad : FRICTION, level: 0, rise: 0.1, cold: 0, gear: 0, auto: false });
+    S.krpm = row ? 0 : krpmAt(S.rpm, S.load);
+    if (row) { synth.rate = [0, 0]; shoot(row); }
+    if (viewOf(place) !== view) moveTo(place);
+    pump(); showState();
+    await fetchRest(view);
+  } catch (e) { failed(e); }
+}
+function finish() {                                            // silence at once
+  turnKey = {};
+  if (synth) { for (const l of [...synth.voices.keys()]) synth.close(l, 0.03); if (S.shot) S.shot.stop(0.05); }
+  synth = null;
+  Object.assign(S, { on: false, starting: false, shot: null, ask: null, level: 0, heard: 0, krpm: 0, gear: 0, auto: false, kmh: 0 });
+  showState();
+}
+function stopEngine() {
+  if (S.manual || !STOP || !synth || cranks()) { finish(); return; }
+  if (S.shot && S.shot.row === STOP) return;
+  skip();
+  S.gear = 0; S.auto = false; S.ask = STOP; showState();
+}
+function rev(row) { if (!S.on || S.shot || S.ask) return; S.gear = 0; S.auto = false; S.ask = row; showState(); }
+async function moveTo(p) {
+  place = p;
+  PLACES.forEach((q, i) => press($("positions").children[i], q === p));
+  if (!synth) { if (desk) desk.settle(); return; }
+  const view = viewOf(p);
+  if (view === synth.view) { desk.settle(); return; }
+  try {
+    const now = S.shot && S.shot.row;
+    if (!have(IDLE, view)) $("loading").textContent = "Decoding…";
+    await sounds([...core(view, S.rpm), ...TURBO, ...(now ? [now] : [])].flatMap((l) => files(l, view)));
+    $("loading").textContent = "";
+    if (!synth || place !== p || synth.view === view) return;
+    desk.settle();
+    synth.turnTo(view);
+    if (S.shot && S.shot.row === now) {                         // a sample under way goes on in the other view
+      const { at, offset, stop } = S.shot;
+      stop(0.05);
+      S.shot = synth.play(now, { offset: synth.t - at + offset, rise: 0.03 });
+    }
+    await fetchRest(view);
+  } catch (e) { failed(e); }
+}
+
+/* ---------- controls ---------- */
+const letGo = (e) => { if (e.detail) e.currentTarget.blur(); };  // a clicked button would keep the space bar to itself
+const button = (host, text, fn, attrs = {}) => { const b = el("button", { class: "btn", ...attrs }, text); b.onclick = (e) => { letGo(e); fn(b); }; host.append(b); return b; };
+const on = (id, fn) => { $(id).onclick = (e) => { letGo(e); fn(e); }; };
+const starters = STARTS.map((s) => button($("starts"), words(s.name), () => start(s), { class: "btn primary" }));
+const plain = button($("starts"), "Play", () => start(null), { class: "btn primary" });
+on("stop", stopEngine);
+PLACES.forEach((p) => button($("positions"), words(p), () => moveTo(p), { "aria-pressed": p === place }));
+$("lastKey").textContent = PLACES.length;
+const gearButtons = ["N", ...KMH.map((_, i) => String(i + 1))].map((g, i) => button($("gears"), g, () => { S.auto = false; shift(i); showState(); }, { "aria-pressed": i === 0, "aria-label": i ? `Gear ${g}` : "Neutral" }));
+const autoButton = button($("gears"), "Auto", () => { S.auto = !S.auto; if (S.auto && !S.gear) shift(lowest()); showState(); }, { "aria-pressed": false, title: "Changes gear by itself" });
+const revButtons = REVS.map((r) => button($("revs"), words(r.name), () => rev(r)));
+$("revRow").hidden = !REVS.length;
+function showState() {
+  const up = S.on || S.starting;
+  starters.forEach((b) => { b.hidden = up || S.manual; });
+  plain.hidden = up || !(S.manual || !starters.length);
+  $("starts").hidden = up;
+  $("stop").hidden = !up;
+  $("stop").disabled = !!(S.ask === STOP && STOP || (S.shot && S.shot.row === STOP));
+  gearButtons.forEach((b, i) => { press(b, i === S.gear); b.disabled = !S.on || !!S.ask || (i > 0 && i < lowest()); });
+  press(autoButton, S.auto); autoButton.disabled = !S.on || !!S.ask;
+  revButtons.forEach((b, i) => { b.disabled = !S.on || !!S.shot || !!S.ask || !have(REVS[i], viewOf(place)); });
+}
+function setPedal(down) {
+  $("pedal").classList.toggle("down", down);
+  S.held = down;
+  if (down && !S.on && !S.starting && STARTS.length) start(shot("start_warm") || STARTS[0]);
+  if (down) skip();
+}
+function setBrake(down) { $("brake").classList.toggle("down", down); S.brake = down; }
+for (const [id, fn] of [["pedal", setPedal], ["brake", setBrake]]) {
+  const b = $(id);
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture(e.pointerId); fn(true); });
+  for (const up of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(up, () => fn(false));
+  b.addEventListener("contextmenu", (e) => e.preventDefault());
+  b.addEventListener("keydown", (e) => { if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); if (!e.repeat) fn(true); } });
+  b.addEventListener("keyup", (e) => { if (e.code === "Space" || e.code === "Enter") fn(false); });
+}
+$("throttle").oninput = (e) => { S.slide = e.target.value / 100; $("throttleNow").textContent = `${e.target.value} %`; if (S.slide > 0) skip(); };
+const THROTTLE = ["Space", "KeyW", "ArrowUp"], BRAKE = ["KeyS", "ArrowDown"];
+addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const slider = e.target.matches && e.target.matches("input"), own = e.target.matches && e.target.matches("button, .scroll");
+  if (/^Digit[1-9]$/.test(e.code) && PLACES[e.code[5] - 1]) { moveTo(PLACES[e.code[5] - 1]); return; }
+  if (S.manual || (slider && e.code.startsWith("Arrow")) || (own && (e.code === "Space" || e.code.startsWith("Arrow")))) return;
+  if (THROTTLE.includes(e.code)) { e.preventDefault(); if (!e.repeat) setPedal(true); }
+  else if (BRAKE.includes(e.code)) { e.preventDefault(); if (!e.repeat) setBrake(true); }
+  else if (e.repeat) return;
+  else if (e.code === "KeyD" && S.on) { S.auto = false; shift(S.gear + 1); showState(); }
+  else if (e.code === "KeyA" && S.on) { S.auto = false; shift(S.gear - 1); showState(); }
+  else if (e.code === "KeyN" && S.on) { shift(0); showState(); }
+  else if (e.code === "KeyE") { if (S.on || S.starting) stopEngine(); else start(shot("start_warm") || STARTS[0] || null); }
+});
+addEventListener("keyup", (e) => { if (THROTTLE.includes(e.code) && S.held) setPedal(false); if (BRAKE.includes(e.code) && S.brake) setBrake(false); });
+addEventListener("pointerup", () => { if (ctx && ctx.state !== "running") ctx.resume(); });      // some browsers let sound begin only when the finger lifts
+addEventListener("blur", () => { if (S.held) setPedal(false); if (S.brake) setBrake(false); });
+function setMode(manual) {
+  if (manual === S.manual) return;
+  if (S.ask !== STOP) { S.ask = null; skip(); }
+  const keep = S.on && !S.shot && !S.ask;
+  if (S.on && !keep) finish();
+  if (manual) {
+    if (keep) setRpm(Math.round(clamp(S.rpm, $("rpmSlider").min, $("rpmSlider").max) / 10) * 10);
+  } else S.rpm = S.gear ? S.rpm : Math.min(S.rpm, GOVERNED);
+  Object.assign(S, { manual, gear: 0, auto: false, kmh: manual ? 0 : S.kmh });
+  press($("modeFixed"), manual); press($("modeDrive"), !manual);
+  $("fixedUi").hidden = $("road").hidden = !manual; $("driveUi").hidden = manual; $("road").hidden = manual;
+  showState();
+}
+on("modeFixed", () => setMode(true));
+on("modeDrive", () => setMode(false));
+on("wander", () => { S.wander = !S.wander; press($("wander"), S.wander); });
+function setRpm(r) { S.wantRpm = r; $("rpmSlider").value = r; $("rpmSliderNow").textContent = fmt(r); }
+$("rpmSlider").min = Math.floor(IDLE.rpm / 10) * 10; $("rpmSlider").max = Math.ceil(TOP / 10) * 10; setRpm(1500);
+$("rpmSlider").oninput = (e) => setRpm(Number(e.target.value));
+$("loadSlider").oninput = (e) => { S.wantLoad = e.target.value / 100; $("loadSliderNow").textContent = `${e.target.value} %`; };
+
+/* ---------- stems ---------- */
+const rows = {};
+function showMix() {
+  for (const s of STEMS) {
+    const r = rows[s], m = mix[s];
+    press(r.mute, m.mute); press(r.solo, m.solo);
+    r.fader.value = m.db; r.value.textContent = m.db <= -40 ? "off" : `${m.db > 0 ? "+" : ""}${fmt(m.db, 1)} dB`;
+    r.root.classList.toggle("out", fader(s) === 0);
+  }
+  if (desk) desk.settle();
+}
+for (const s of STEMS) {
+  const root = el("div", { class: "stem" }), m = mix[s];
+  root.append(el("span", {}, words(s)));
+  const mute = button(root, "M", () => { m.mute = !m.mute; showMix(); }, { class: "btn mute", "aria-label": `Mute ${s}`, title: `Mute ${s}` });
+  const solo = button(root, "S", () => { m.solo = !m.solo; showMix(); }, { class: "btn solo", "aria-label": `Solo ${s}`, title: `Solo ${s}` });
+  const range = el("input", { type: "range", min: -40, max: 24, step: 0.5, "aria-label": `Level of ${s}` }), value = el("output"), meter = el("div", { class: "meter" }), fill = el("div", { class: "fill" });
+  range.oninput = () => { m.db = Number(range.value); showMix(); };
+  range.ondblclick = () => { m.db = 0; showMix(); };
+  meter.append(fill);
+  root.append(range, value, meter);
+  $("stems").append(root);
+  rows[s] = { root, mute, solo, fader: range, value, fill, db: -80 };
+}
+(function master() {
+  const root = el("div", { class: "stem master" }), range = el("input", { type: "range", min: 0, max: 1.5, step: 0.01, "aria-label": "Master volume" }), value = el("output"), off = el("i"), off2 = el("i");
+  range.value = volume; value.textContent = `${Math.round(100 * volume)} %`;
+  range.oninput = () => { volume = Number(range.value); value.textContent = `${Math.round(100 * volume)} %`; if (desk) desk.settle(); };
+  root.append(el("span", {}, "Master"), off, off2, range, value);
+  $("stems").append(root);
+})();
+on("reset", () => { for (const s of STEMS) Object.assign(mix[s], { db: 0, mute: false, solo: false }); showMix(); });
+showMix();
+
+/* ---------- files ---------- */
+let solo = null, folder = "mixes", asVolume = false, take = {};
+const FOLDERS = [["mixes", "Mixes"], ...VIEWS.map((v) => [v, `Stems, ${v}`]), ...(TURBO.length ? [["turbo", "Turbo"]] : [])];
+function stopFile() {
+  take = {};
+  if (!solo) return;
+  solo.gain.gain.setTargetAtTime(0, ctx.currentTime, 0.008);
+  solo.srcs.forEach((s) => { s.onended = null; s.stop(ctx.currentTime + 0.06); });
+  solo.btn.textContent = "▶"; press(solo.btn, false);
+  solo = null;
+  $("now").hidden = true;
+}
+async function playFile(ref, parts, loops, btn) {
+  const same = solo && solo.btn === btn;
+  stopFile();
+  if (same) return;
+  finish(); wake();
+  const mine = take = {};
+  $("now").hidden = false; $("now").textContent = `Decoding ${ref.file}`;
+  try { await sounds(parts.map(([r]) => r.file)); } catch (e) { $("now").textContent = `This browser cannot decode it: ${e.message || e}`; return; }
+  if (take !== mine) return;
+  const gain = ctx.createGain(), at = ctx.currentTime + 0.03;
+  gain.connect(desk.master); gain.gain.value = asVolume ? 1 : 0.5 / ref.volume;
+  const srcs = parts.map(([r, g]) => {
+    const src = ctx.createBufferSource(), level = ctx.createGain(), s = ready.get(r.file);
+    src.buffer = s.buffer; level.gain.value = g * r.volume;
+    if (loops) { src.loop = true; src.loopStart = s.from; src.loopEnd = s.from + s.seconds; }
+    src.connect(level).connect(gain);
+    if (loops) src.start(at, s.from); else src.start(at, s.from, s.seconds);
+    return src;
+  });
+  solo = { srcs, gain, btn, ref };
+  if (!loops) srcs[0].onended = () => { if (solo && solo.srcs === srcs) stopFile(); };
+  btn.textContent = "■"; press(btn, true);
+  $("now").textContent = `${ref.file} · ${fmt(ready.get(parts[0][0].file).seconds, 2)} s · volume ${ref.volume}`;
+}
+function drawFiles() {
+  const t = $("files"), columns = folder === "mixes" ? PLACES : folder === "turbo" ? VIEWS : STEMS.filter((s) => [...LOOPS, ...SHOTS].some((r) => (r.stems[folder] || {})[s]));
+  t.replaceChildren();
+  const section = (name, list, loops) => {
+    if (!list.length) return;
+    const head = el("tr");
+    head.append(el("th", {}, name), ...columns.map((c) => el("th", {}, words(c))));
+    t.append(head);
+    for (const row of list) {
+      const tr = el("tr"), first = el("td", {}, row.load === "turbo" ? `${fmt(row.rpm)} rpm` : row.name);
+      first.append(el("small", {}, `${loops && row.load !== "turbo" ? `${fmt(row.rpm)} rpm · ` : ""}${fmt(row.seconds || row.samples / P.sample_rate, 1)} s`));
+      tr.append(first);
+      for (const c of columns) {
+        const td = el("td"), stems = row.stems[folder === "mixes" ? viewOf(c) : folder === "turbo" ? c : folder] || {};
+        const ref = folder === "mixes" ? (row.mixes || {})[c] : folder === "turbo" ? stems.turbo : stems[c];
+        if (ref) {
+          const parts = folder === "mixes" ? Object.entries(stems).map(([s, r]) => [r, gainOf(c, s)]) : [[ref, 1]];
+          button(td, "▶", (b) => playFile(ref, parts, loops, b), { class: "btn play", "aria-label": `Play ${ref.file}`, "aria-pressed": false, title: ref.file });
+        }
+        tr.append(td);
+      }
+      t.append(tr);
+    }
+  };
+  if (folder === "turbo") section("Shaft speed", TURBO, true);
+  else { section("Loop", LISTED, true); section("One-shot", SHOTS, false); }
+}
+FOLDERS.forEach(([key, name]) => button($("folders"), name, (b) => { stopFile(); folder = key; [...$("folders").children].forEach((x) => press(x, x === b)); drawFiles(); }, { "aria-pressed": key === folder }));
+function level(v) { asVolume = v; press($("asVolume"), v); press($("asFile"), !v); if (solo) solo.gain.gain.setTargetAtTime(v ? 1 : 0.5 / solo.ref.volume, ctx.currentTime, 0.01); }
+on("asFile", () => level(false));
+on("asVolume", () => level(true));
+
+/* ---------- gauges and spectrum ---------- */
+function drawMeter() {
+  const m = $("rpmMeter");
+  let label = 0;
+  for (const l of new Set(LOOPS.map((q) => q.rpm))) {
+    const x = 100 * l / (1.03 * TOP), t = el("div", { class: "tick" });
+    t.style.left = `${x}%`; m.append(t);
+    if (x - label >= 14) { const n = el("div", { class: "ticklabel" }, fmt(l)); n.style.left = `${x}%`; m.append(n); label = x; }
+  }
+}
+const css = (name) => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(name).trim();
+const isDark = () => { const t = document.documentElement.getAttribute("data-theme"); return t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches; };
+const RAMP = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"].map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)));
+const F0 = 25, F1 = 16000, LO = -100, HI = -20, PAD = { l: 34, b: 20, t: 6 };
+const canvas = $("spectrum"), g = canvas.getContext("2d");
+let gram = false, bins = null, last = 0, pointer = null, paint = null;
+const hz = (f) => (f >= 1000 ? `${f / 1000}k` : String(f));
+function ramp() {
+  const stops = isDark() ? [[25, 25, 25], ...RAMP.slice().reverse()] : [[255, 255, 255], ...RAMP];
+  return Array.from({ length: 256 }, (_, v) => { const x = v / 255 * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(x)); return stops[i].map((c, k) => c + (stops[i + 1][k] - c) * (x - i)); });
+}
+function look() {
+  const r = window.devicePixelRatio || 1, w = Math.round(canvas.clientWidth * r), h = Math.round(canvas.clientHeight * r);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; paint = null; }
+  const c = { r, w: w / r, h: h / r, grid: css("--grid"), ink2: css("--ink2"), s1: css("--s1"), surface: css("--surface") };
+  if (!paint || paint.key !== c.surface) paint = { ...c, key: c.surface, ramp: ramp(), fresh: true };
+  return paint;
+}
+const NONE = new Float32Array(4096).fill(-200);
+function levels(count, at) {                                   // the loudest bin of every step along the log axis, in between interpolated
+  const df = (ctx ? ctx.sampleRate : 48000) / 8192, db = (i) => bins[Math.min(bins.length - 1, i)];
+  return Float32Array.from({ length: count }, (_, i) => {
+    const a = at(i) / df, b = at(i + 1) / df, lo = Math.min(a, b), hi = Math.max(a, b);
+    if (hi - lo < 1.5) { const k = Math.floor(lo); return db(k) + (lo - k) * (db(k + 1) - db(k)); }
+    let m = -200;
+    for (let k = Math.round(lo); k < hi; k++) m = Math.max(m, db(k));
+    return m;
+  });
+}
+function drawSpectrum() {
+  const c = look(), pw = c.w - PAD.l, ph = c.h - PAD.b - PAD.t, y = (db) => PAD.t + ph * (1 - clamp((db - LO) / (HI - LO)));
+  g.setTransform(c.r, 0, 0, c.r, 0, 0);
+  g.font = "11px system-ui, sans-serif"; g.lineWidth = 1;
+  const label = (text, x, yy, align) => { g.fillStyle = c.ink2; g.textAlign = align; g.fillText(text, x, yy); };
+  if (!gram) {
+    g.clearRect(0, 0, c.w, c.h);
+    g.strokeStyle = c.grid;
+    for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
+      const x = Math.round(PAD.l + pw * Math.log(f / F0) / Math.log(F1 / F0)) + 0.5;
+      g.beginPath(); g.moveTo(x, PAD.t); g.lineTo(x, PAD.t + ph); g.stroke(); label(hz(f), x, c.h - 5, "center");
+    }
+    for (let db = HI; db >= LO; db -= 20) { const yy = Math.round(y(db)) + 0.5; g.beginPath(); g.moveTo(PAD.l, yy); g.lineTo(c.w, yy); g.stroke(); label(String(db).replace("-", "−"), PAD.l - 6, yy + 4, "right"); }
+    const v = levels(Math.floor(pw), (i) => F0 * (F1 / F0) ** (i / pw));
+    g.beginPath();
+    v.forEach((db, i) => g[i ? "lineTo" : "moveTo"](PAD.l + i, y(db)));
+    g.strokeStyle = c.s1; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+    g.lineTo(PAD.l + v.length, PAD.t + ph); g.lineTo(PAD.l, PAD.t + ph); g.globalAlpha = 0.1; g.fillStyle = c.s1; g.fill(); g.globalAlpha = 1;
+    if (pointer !== null && pointer >= PAD.l) { g.strokeStyle = c.ink2; g.lineWidth = 1; g.beginPath(); g.moveTo(pointer, PAD.t); g.lineTo(pointer, PAD.t + ph); g.stroke(); }
+    return;
+  }
+  const h = Math.round(ph * c.r), x0 = Math.round(PAD.l * c.r), y0 = Math.round(PAD.t * c.r), wide = canvas.width - x0, by = Math.max(1, Math.round(c.r));
+  if (c.fresh) {
+    g.clearRect(0, 0, c.w, c.h); c.fresh = false;
+    $("gramScale").children[1].style.background = `linear-gradient(90deg, ${[0, 51, 102, 153, 204, 255].map((v) => `rgb(${c.ramp[v].map(Math.round)})`).join(",")})`;
+    for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) label(hz(f), PAD.l - 6, PAD.t + ph * (1 - Math.log(f / F0) / Math.log(F1 / F0)) + 4, "right");
+    label("now", c.w - 1, c.h - 5, "right"); label(`${fmt(wide / by / 30, 0)} s ago`, PAD.l, c.h - 5, "left");
+  }
+  if (!playing()) return;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.drawImage(canvas, x0 + by, y0, wide - by, h, x0, y0, wide - by, h);
+  const v = levels(h, (i) => F0 * (F1 / F0) ** (1 - i / h)), img = g.createImageData(by, h);
+  v.forEach((db, i) => { const col = c.ramp[Math.round(255 * clamp((db - LO) / (HI - LO)))]; for (let k = 0; k < by; k++) img.data.set([...col, 255], 4 * (i * by + k)); });
+  g.putImageData(img, canvas.width - by, y0);
+}
+const playing = () => !!(synth || solo);
+function showTip() {
+  const tip = $("tip"), w = canvas.clientWidth, h = canvas.clientHeight;
+  tip.hidden = pointer === null || pointer < PAD.l || gram;
+  if (tip.hidden) return;
+  const f = F0 * (F1 / F0) ** ((pointer - PAD.l) / (w - PAD.l)), v = levels(1, (i) => f * (i ? 1.01 : 0.99))[0];
+  tip.children[0].textContent = v < -150 ? "silent" : `${fmt(v, 0)} dB`.replace("-", "−");
+  tip.children[1].textContent = `${fmt(f >= 1000 ? f / 1000 : f, f >= 1000 ? 1 : 0)} ${f >= 1000 ? "kHz" : "Hz"}`;
+  tip.style.left = pointer < w - 110 ? `${pointer + 12}px` : ""; tip.style.right = pointer < w - 110 ? "" : `${w - pointer + 12}px`;
+}
+canvas.addEventListener("pointermove", (e) => { pointer = e.offsetX; });
+canvas.addEventListener("pointerdown", (e) => { pointer = e.offsetX; });
+canvas.addEventListener("pointerleave", () => { pointer = null; });
+const showGram = (v) => {
+  gram = v; paint = null; press($("asGram"), v); press($("asLine"), !v);
+  canvas.setAttribute("aria-label", v ? "Live spectrogram of what is playing" : "Live spectrum of what is playing");
+  $("gramScale").hidden = !v;
+};
+on("asLine", () => showGram(false));
+on("asGram", () => showGram(true));
+const wave = new Float32Array(2048);
+const CALM = matchMedia("(prefers-reduced-motion: reduce)");
+let shown = "";
+function frame(t) {
+  requestAnimationFrame(frame);
+  if (t - last < (CALM.matches ? 250 : 30)) return;
+  last = t;
+  const rpm = synth ? S.heard : 0;
+  $("rpmNow").textContent = fmt(Math.round(rpm / 10) * 10);
+  $("rpmFill").style.width = `${100 * clamp(rpm / (1.03 * TOP))}%`;
+  $("boostNow").textContent = `Boost ${Math.round(100 * boost())} %`;
+  $("krpmNow").textContent = `turbo ${fmt(Math.round(S.krpm * 10) * 100)} rpm`;
+  $("boostFill").style.width = `${100 * boost()}%`;
+  $("gearNow").textContent = `${S.gear ? `Gear ${S.gear}` : "Neutral"}${S.auto ? ", auto" : ""}`;
+  $("speedNow").textContent = `${fmt(S.kmh)} km/h`;
+  const heard = synth ? [...synth.voices].filter(([, v]) => v.g > 0.02).sort(([a], [b]) => a.clock - b.clock || a.load.localeCompare(b.load) || a.rpm - b.rpm) : [];
+  $("mix").replaceChildren(...[...(S.shot ? [[S.shot.row, 1, 1]] : []), ...heard.map(([l, v]) => [l, v.g, 60 * synth.rate[l.clock] / l.rpm])].map(([l, volume, speed]) => {
+    const row = el("tr"), bar = el("td"), b = el("i");
+    b.style.cssText = `width:${100 * volume}%;background:var(${{ off: "--s2", turbo: "--axis" }[l.load] || "--s1"})`;
+    bar.append(b);
+    row.append(el("td", {}, l.name), bar, el("td", {}, volume.toFixed(2)), el("td", {}, `× ${speed.toFixed(3)}`));
+    return row;
+  }));
+  for (const s of STEMS) {
+    const r = rows[s];
+    let p = 0;
+    if (desk && playing()) { desk.meters[s].getFloatTimeDomainData(wave); for (const x of wave) p += x * x; }
+    r.db = Math.max(10 * Math.log10(p / wave.length + 1e-9), r.db - 1.5);
+    r.fill.style.width = `${100 * clamp((r.db + 70) / 60)}%`;
+  }
+  bins = bins || new Float32Array(4096);
+  if (desk && playing()) desk.scope.getFloatFrequencyData(bins); else bins.set(NONE);
+  drawSpectrum(); showTip();
+  const state = [S.gear, S.auto, !!S.ask, !!S.shot, S.on, lowest()].join();
+  if (state !== shown) { shown = state; showState(); }
+}
+
+/* ---------- the page ---------- */
+$("title").textContent = P.car;
+$("subtitle").textContent = `${P.simulated ? "Simulated turbo diesel" : "Turbo diesel"} · idle ${fmt(P.idle_rpm)} rpm · governed at ${fmt(GOVERNED)} rpm · ${LOOPS.length} loops, ${SHOTS.length} one-shots, ${STEMS.length} stems · carsynth ${P.carsynth}`;
+$("quality").textContent = `The sound in this page is compressed (MP3, about ${D.kbps} kbit/s for each stem): its quality is below that of the WAV files of the pack (${fmt(P.sample_rate / 1000)} kHz, 24 bit), above all in the treble. Judge balance and behaviour here, the finest detail there. On an iPhone the ring switch silences this page too.`;
+$("filesNote").textContent = `Every file of the pack by its folder. Loops go round until stopped, one-shots play once. A mix is added up here from its stems, as the pack does it.`;
+$("boost").hidden = !KRPM;
+drawMeter(); drawFiles(); showState();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

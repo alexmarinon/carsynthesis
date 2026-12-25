@@ -164,7 +164,8 @@ def _through(y: np.ndarray, *gains) -> np.ndarray:
 def _drift(n: int, rng, lo: float, hi: float, summed: bool = False) -> np.ndarray:
     """Random movement with as much of it in every octave from lo to hi Hz, unit variance; summed: what it adds up to over
     time (per second), back where it was at the end of the loop."""
-    a, b = max(1, int(np.ceil(lo * n / SR))), int(hi * n / SR) + 1
+    a = max(1, int(np.ceil(lo * n / SR)))
+    b = max(a, int(hi * n / SR)) + 1                                                 # once a loop, where it is too short for more
     f = np.arange(a, b) * SR / n
     part = np.exp(2j * np.pi * rng.random(b - a)) / np.sqrt(f)
     part *= n / np.sqrt(2 * np.sum(np.abs(part) ** 2))
